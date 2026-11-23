@@ -49,8 +49,35 @@ export const schema = z.object({
     autoStore: z.boolean().default(true),
     scope: z.enum(['all', 'user-only', 'group-only']).default('all'),
   }).default({ enabled: false, topK: 5, autoStore: true, scope: 'all' }),
+  mood: z.object({
+    enabled: z.boolean().default(true),
+  }).default({ enabled: true }),
+  proactive: z.object({
+    enabled: z.boolean().default(true),
+    checkIntervalMinutes: z.number().min(1).max(120).default(10),
+    minIdleMinutes: z.number().min(5).max(1440).default(90),
+    cooldownMinutes: z.number().min(10).max(2880).default(180),
+    awakeStart: z.number().min(0).max(23).default(9),
+    awakeEnd: z.number().min(1).max(24).default(23),
+    probability: z.number().min(0).max(1).default(0.25),
+    maxPerDay: z.number().min(1).max(20).default(3),
+  }).default({
+    enabled: true,
+    checkIntervalMinutes: 10,
+    minIdleMinutes: 90,
+    cooldownMinutes: 180,
+    awakeStart: 9,
+    awakeEnd: 23,
+    probability: 0.25,
+    maxPerDay: 3,
+  }),
   dsh: z.object({ endpoint: z.string().default(''), secret: z.string().default('') }).default({ endpoint: '', secret: '' }),
   plugins: z.object({ dir: z.string().default('./plugins'), enable: z.array(z.string()).default([]) }).default({ dir: './plugins', enable: [] }),
+  dshPlugins: z.object({
+    enabled: z.boolean().default(false),
+    dir: z.string().default('./dsh-plugins'),
+    packages: z.array(z.string()).default([]),
+  }).default({ enabled: false, dir: './dsh-plugins', packages: [] }),
   log: z.object({ level: z.string().default('info'), filePath: z.string().default('./logs/new-bot.log') }).default({ level: 'info', filePath: './logs/new-bot.log' }),
 });
 

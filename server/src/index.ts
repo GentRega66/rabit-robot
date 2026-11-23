@@ -2,6 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
@@ -164,7 +166,70 @@ app.post('/api/restart', async (_req, res) => {
   }
 });
 
+// ---------- 插件中心 ----------
+function scanPluginDir(dir: string, folderIndexes: string[], fileExts: string[]): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const ids: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (folderIndexes.some((f) => fs.existsSync(path.join(dir, entry.name, f)))) ids.push(entry.name);
+    } else if (entry.isFile()) {
+      const ext = fileExts.find((e) => entry.name.endsWith(e));
+      if (ext) ids.push(entry.name.slice(0, -ext.length));
+    }
+  }
+  return ids.sort();
+}
+
+app.get('/api/plugins', (_req, res) => {
+  res.json({
+    enable: config.plugins.enable,
+    dir: config.plugins.dir,
+    builtin: scanPluginDir(path.resolve('src/plugins'), ['index.ts'], ['.ts']),
+    external: scanPluginDir(path.resolve(config.plugins.dir), ['index.js', 'index.mjs'], ['.js', '.mjs', '.cjs']),
+    dsh: engine.dshToolStatus(),
+  });
+});
+
+app.post('/api/plugins/toggle', async (req, res) => {
+  try {
+    const { id, enabled } = req.body ?? {};
+    if (typeof id !== 'string' || !id) return res.status(400).json({ ok: false, error: '缺少插件 id' });
+    const set = new Set(config.plugins.enable);
+    if (enabled) set.add(id);
+    else set.delete(id);
+    config.plugins.enable = [...set];
+    saveConfig(config);
+    await engine.reloadConfig(config);
+    res.json({ ok: true, enable: config.plugins.enable });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/plugins/dsh', async (req, res) => {
+  try {
+    const { enabled, dir, packages } = req.body ?? {};
+    const next = { ...config.dshPlugins };
+    if (typeof enabled === 'boolean') next.enabled = enabled;
+    if (typeof dir === 'string' && dir.trim()) next.dir = dir.trim();
+    if (Array.isArray(packages)) {
+      next.packages = [...new Set(packages.filter((x: unknown): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()))];
+    }
+    config.dshPlugins = next;
+    saveConfig(config);
+    await engine.reloadConfig(config);
+    res.json({ ok: true, ...engine.dshToolStatus() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // ---------- 群聊管理 ----------
+app.get('/api/dsh-tools', (_req, res) => {
+  res.json(engine.dshToolStatus());
+});
+
 app.get('/api/groups', (_req, res) => {
   res.json(engine.groupStore.list());
 });
@@ -195,6 +260,16 @@ app.post('/api/groups/:guildId/pause', (req, res) => {
   res.json({ ok: true, data: updated });
 });
 
+// 立即整理群印象 / 黑话（调用当前激活模型）
+app.post('/api/groups/:guildId/digest', async (req, res) => {
+  try {
+    const ok = await engine.digestGroup(req.params.guildId);
+    res.json({ ok, data: engine.groupStore.get(req.params.guildId) });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // ---------- 记忆管理 ----------
 app.get('/api/mem0/ping', async (_req, res) => {
   res.json(await engine.mem0.ping());
@@ -211,13 +286,32 @@ app.post('/api/mem0/search', async (req, res) => {
 });
 
 app.get('/api/mem0', async (req, res) => {
-  const { userId, agentId } = req.query;
-  res.json(await engine.mem0.list({ userId: userId as string, agentId: agentId as string }));
+  // 兼容前端的 user_id/agent_id 与后端的 userId/agentId
+  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+  if (userId || agentId) {
+    return res.json(await engine.mem0.list({ userId, agentId }));
+  }
+
+  // 不过滤时：mem0 的 getAll 空 filters 会返回 0 条，改为按已知 scope 聚合
+  const merged = new Map<string, any>();
+  for (const g of engine.groupStore.list()) {
+    for (const m of await engine.mem0.list({ agentId: g.guildId })) merged.set(m.id, m);
+    const uids = new Set([...Object.keys(g.nicknames ?? {}), ...Object.keys(g.addresses ?? {})]);
+    for (const uid of uids) {
+      for (const m of await engine.mem0.list({ userId: uid })) merged.set(m.id, m);
+    }
+  }
+  const list = [...merged.values()].sort(
+    (a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime(),
+  );
+  res.json(list);
 });
 
 app.delete('/api/mem0', async (req, res) => {
-  const { userId, agentId } = req.query;
-  const ok = await engine.mem0.clearScope({ userId: userId as string, agentId: agentId as string });
+  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+  const ok = await engine.mem0.clearScope({ userId, agentId });
   res.json({ ok });
 });
 

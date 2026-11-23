@@ -1,0 +1,136 @@
+/**
+ * 群资料自动整理 —— 参考 AstrBot 的群画像/黑话自动归档
+ *
+ * 每累计 30 条群消息，用当前激活的模型把最近的聊天总结成：
+ *   - 群印象（这个群在聊什么、氛围如何）
+ *   - 黑话词典（缩写/梗/群内术语 → 含义）
+ * 结果写入 profile.auto，并把每次结果留一份到 profile.archive 归档。
+ * 手动填写的 impression / jargon 优先级更高，自动结果只做补充。
+ */
+import type { BotConfig, TranscriptLine } from './types.js';
+import { getActiveProvider } from './config.js';
+import { chat } from './llm-provider.js';
+import { logger } from './logger.js';
+import type { GroupStore } from './group-store.js';
+
+const EVERY_MESSAGES = 30;
+const WINDOW = 60;
+const ARCHIVE_MAX = 10;
+
+const SYSTEM_PROMPT = `你在帮一个群聊机器人整理群资料。根据最近的群聊记录，总结这个群。
+
+只输出 JSON，不要任何其他内容：
+{"impression":"2~3 句话：这个群最近在聊什么、大家的关系和氛围如何","jargon":{"词":"它在这个群里的意思"}}
+
+要求：
+- impression 写成给机器人看的背景资料，不要编造没出现的事。
+- jargon 只收这个群里确实反复出现、或有明确群内含义的词（缩写、梗、昵称、暗号），最多 12 条；不确定的不要写。
+- 不要收录普通词、语气词、脏话本身。
+- 全部用中文写。`;
+
+export class GroupDigest {
+  private busy = new Set<string>();
+  private lastTry = new Map<string, number>();
+
+  constructor(
+    private store: GroupStore,
+    private getConfig: () => BotConfig,
+    private getRecent: (key: string) => TranscriptLine[],
+  ) {}
+
+  /** 每条群消息调用一次，累计到阈值就异步整理；不阻塞回复 */
+  observe(key: string) {
+    const p = this.store.get(key);
+    if (!p) return;
+    p.digestPending = (p.digestPending ?? 0) + 1;
+    // 失败后 5 分钟内不再重试，避免模型不可用时每条消息都打一次请求
+    if (p.digestPending >= EVERY_MESSAGES && Date.now() - (this.lastTry.get(key) ?? 0) > 5 * 60_000) {
+      void this.run(key);
+    }
+  }
+
+  /** 立即整理一次（也供控制台手动触发） */
+  async run(key: string): Promise<boolean> {
+    if (this.busy.has(key)) return false;
+    const p = this.store.get(key);
+    if (!p) return false;
+
+    const cfg = this.getConfig();
+    const provider = getActiveProvider(cfg);
+    const modelId = cfg.activeLLM.modelId;
+    if (!provider?.apiKey || !modelId) return false;
+
+    const lines = this.getRecent(key).slice(-WINDOW);
+    if (lines.length < 10) return false;
+
+    this.busy.add(key);
+    this.lastTry.set(key, Date.now());
+    try {
+      const transcript = lines
+        .map((l) => `[${p.nicknames[l.userId] || l.username}] ${l.content.slice(0, 150)}`)
+        .join('\n');
+
+      const raw = await chat(provider, {
+        model: modelId,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: `群名：${p.name}\n最近聊天：\n${transcript}` },
+        ],
+        max_tokens: 600,
+        temperature: 0.3,
+      });
+
+      const parsed = parseJson(raw);
+      const impression = String(parsed?.impression ?? '').trim().slice(0, 300);
+      if (!impression) {
+        logger.warn(`[group-digest] 模型没有返回有效印象: ${raw.slice(0, 80)}`);
+        return false;
+      }
+      const jargon = sanitizeJargon(parsed?.jargon);
+      const at = Date.now();
+
+      const archive = [
+        ...(p.archive ?? []),
+        { at, impression, jargon },
+      ].slice(-ARCHIVE_MAX);
+
+      this.store.update(key, {
+        auto: { impression, jargon, updatedAt: at },
+        archive,
+        digestPending: 0,
+      });
+      logger.info(`[group-digest] 已整理「${p.name}」: 黑话 ${Object.keys(jargon).length} 条`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[group-digest] 整理失败: ${e?.message ?? e}`);
+      return false;
+    } finally {
+      this.busy.delete(key);
+    }
+  }
+}
+
+function parseJson(text: string): { impression?: unknown; jargon?: unknown } | null {
+  const cleaned = text.replace(/```(?:json)?/gi, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeJargon(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const word = String(k).trim().slice(0, 20);
+    const meaning = String(v ?? '').trim().slice(0, 80);
+    if (!word || !meaning) continue;
+    out[word] = meaning;
+    if (Object.keys(out).length >= 12) break;
+  }
+  return out;
+}

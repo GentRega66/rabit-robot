@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, type BotConfig, type RunMode, type Persona, type LLMProvider, type ProviderProtocol, type DiscoveredModel } from '../api';
 
 const defaultPersona: Persona = {
@@ -70,12 +71,31 @@ const emptyConfig: BotConfig = {
     autoStore: true,
     scope: 'all' as const,
   },
+  mood: { enabled: true },
+  proactive: {
+    enabled: true,
+    checkIntervalMinutes: 10,
+    minIdleMinutes: 90,
+    cooldownMinutes: 180,
+    awakeStart: 9,
+    awakeEnd: 23,
+    probability: 0.25,
+    maxPerDay: 3,
+  },
   persona: structuredClone(defaultPersona),
   dsh: { endpoint: '', secret: '' },
   plugins: { dir: './plugins', enable: ['echo', 'help'] },
+  dshPlugins: { enabled: false, dir: './dsh-plugins', packages: [] },
 };
 
-type TabId = 'mode' | 'qq' | 'llm' | 'persona' | 'mem0' | 'dsh' | 'plugins' | 'advanced';
+type TabId = 'mode' | 'qq' | 'llm' | 'persona' | 'mem0' | 'interact' | 'dsh' | 'plugins' | 'advanced';
+
+interface DshToolStatus {
+  enabled: boolean;
+  loaded: string[];
+  errors: Record<string, string>;
+  tools: string[];
+}
 
 const TABS: { id: TabId; label: string; icon: string; hint: (c: BotConfig) => string }[] = [
   { id: 'mode',     label: '运行模式', icon: '🎐', hint: (c) => (c.mode === 'local' ? '本机 LLM' : 'DSH 转发') },
@@ -86,6 +106,7 @@ const TABS: { id: TabId; label: string; icon: string; hint: (c: BotConfig) => st
   }},
   { id: 'persona',  label: '人格',     icon: '🪄', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
   { id: 'mem0',     label: '记忆',     icon: '🧠', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
+  { id: 'interact', label: '互动',     icon: '💗', hint: (c) => `情绪${c.mood.enabled ? '开' : '关'} · 主动搭话${c.proactive.enabled ? '开' : '关'}` },
   { id: 'dsh',      label: 'DSH 转发', icon: '🌐', hint: (c) => (c.mode === 'dsh' ? (c.dsh.endpoint ? '已填写' : '未填写') : '—') },
   { id: 'plugins',  label: '插件',     icon: '🧩', hint: (c) => `${c.plugins.enable.length} 个启用` },
   { id: 'advanced', label: '高级',     icon: '⚙️', hint: () => '监听端口等' },
@@ -135,8 +156,13 @@ export default function Config() {
   const setDSH = (k: keyof BotConfig['dsh'], v: any) => setCfg((c) => ({ ...c, dsh: { ...c.dsh, [k]: v } }));
   const setServer = (k: keyof BotConfig['server'], v: any) => setCfg((c) => ({ ...c, server: { ...c.server, [k]: v } }));
   const setPlugins = (k: keyof BotConfig['plugins'], v: any) => setCfg((c) => ({ ...c, plugins: { ...c.plugins, [k]: v } }));
+  const setDshPlugins = (k: keyof BotConfig['dshPlugins'], v: any) => setCfg((c) => ({ ...c, dshPlugins: { ...c.dshPlugins, [k]: v } }));
   const setMem0 = <K extends keyof BotConfig['mem0']>(k: K, v: BotConfig['mem0'][K]) =>
     setCfg((c) => ({ ...c, mem0: { ...c.mem0, [k]: v } }));
+  const setMood = <K extends keyof BotConfig['mood']>(k: K, v: BotConfig['mood'][K]) =>
+    setCfg((c) => ({ ...c, mood: { ...c.mood, [k]: v } }));
+  const setProactive = <K extends keyof BotConfig['proactive']>(k: K, v: BotConfig['proactive'][K]) =>
+    setCfg((c) => ({ ...c, proactive: { ...c.proactive, [k]: v } }));
 
   /** 更新某个 provider 的某个字段 */
   const updateProvider = (id: string, patch: Partial<LLMProvider>) =>
@@ -407,8 +433,11 @@ export default function Config() {
           />
         )}
         {active === 'mem0' && <Mem0Tab cfg={cfg.mem0} setMem0={setMem0} />}
+        {active === 'interact' && (
+          <InteractTab cfg={cfg} setMood={setMood} setProactive={setProactive} />
+        )}
         {active === 'dsh' && <DSHTab cfg={cfg} setDSH={setDSH} err={errors} test={testResult.dsh} onTest={testDSH} />}
-        {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} onAdd={addPlugin} />}
+        {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} setDshPlugins={setDshPlugins} onAdd={addPlugin} />}
         {active === 'advanced' && <AdvancedTab cfg={cfg} setServer={setServer} err={errors} />}
       </section>
     </div>
@@ -880,13 +909,31 @@ function DSHTab({
 }
 
 function PluginsTab({
-  cfg, setPlugins, onAdd,
+  cfg, setPlugins, setDshPlugins, onAdd,
 }: {
   cfg: BotConfig;
   setPlugins: (k: keyof BotConfig['plugins'], v: any) => void;
+  setDshPlugins: (k: keyof BotConfig['dshPlugins'], v: any) => void;
   onAdd: () => void;
 }) {
   const builtin = ['echo', 'help', 'weather'];
+  const [pkgDraft, setPkgDraft] = useState('');
+  const [toolStatus, setToolStatus] = useState<DshToolStatus | null>(null);
+
+  const addPkg = () => {
+    const pkg = pkgDraft.trim();
+    if (!pkg || cfg.dshPlugins.packages.includes(pkg)) return;
+    setDshPlugins('packages', [...cfg.dshPlugins.packages, pkg]);
+    setPkgDraft('');
+  };
+
+  const refreshTools = async () => {
+    try {
+      setToolStatus(await api<DshToolStatus>('/api/dsh-tools'));
+    } catch {
+      setToolStatus({ enabled: false, loaded: [], errors: {}, tools: [] });
+    }
+  };
   return (
     <Card title="🧩 插件管理">
       <p className="text-sm text-ink-800/60 mb-4">
@@ -929,6 +976,81 @@ function PluginsTab({
         <Field label="插件目录">
           <input className="input" value={cfg.plugins.dir} onChange={(e) => setPlugins('dir', e.target.value)} />
         </Field>
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-sky2-300/60 bg-sky2-100/30 p-4">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <div className="font-medium text-ink-900 text-sm">🐋 DeepSeek Harness 工具插件</div>
+          <Checkbox label="启用" checked={cfg.dshPlugins.enabled} onChange={(v) => setDshPlugins('enabled', v)} />
+        </div>
+        <p className="text-xs text-ink-800/60 mb-3">
+          加载 DSH 插件市场里的 <b>tool 型插件</b>，把它们的工具交给模型在聊天中调用。
+          依赖 DSH agent / 沙箱 / 界面服务的插件不适用；包名会从当前项目依赖里解析。
+          <a
+            className="ml-1 text-sky2-600 hover:underline"
+            href="https://dshopen.org/zh/"
+            target="_blank"
+            rel="noreferrer"
+          >去 DSH 插件市场逛逛 →</a>
+        </p>
+
+        <Field label="已挂载插件（npm 包名或相对目录）">
+          <div className="flex flex-wrap gap-2 mt-2">
+            {cfg.dshPlugins.packages.map((pkg) => (
+              <span key={pkg} className="chip bg-white/80 border border-sky2-400/40 text-sky2-600">
+                🐋 {pkg}
+                <button
+                  onClick={() => setDshPlugins('packages', cfg.dshPlugins.packages.filter((x) => x !== pkg))}
+                  className="ml-2 text-sakura-500 hover:text-sakura-500/70 text-base leading-none"
+                >×</button>
+              </span>
+            ))}
+            {cfg.dshPlugins.packages.length === 0 && (
+              <span className="text-xs text-ink-800/50">还没有挂载插件</span>
+            )}
+          </div>
+          <div className="flex gap-2 mt-2">
+            <input
+              className="input !py-1.5 text-xs"
+              value={pkgDraft}
+              onChange={(e) => setPkgDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') addPkg(); }}
+              placeholder="@scope/dsh-plugin-xxx 或 ./my-plugin"
+            />
+            <button className="btn-ghost !py-1 !px-3 text-xs shrink-0" disabled={!pkgDraft.trim()} onClick={addPkg}>
+              + 添加
+            </button>
+          </div>
+        </Field>
+
+        <div className="mt-3">
+          <Field label="本地插件目录（相对目录从这里解析）">
+            <input className="input" value={cfg.dshPlugins.dir} onChange={(e) => setDshPlugins('dir', e.target.value)} />
+          </Field>
+        </div>
+
+        <div className="mt-3 flex items-center gap-3">
+          <button className="btn-ghost !py-1 !px-3 text-xs" onClick={refreshTools}>🔍 查看已加载工具</button>
+          {toolStatus && (
+            <span className="text-xs text-ink-800/60">
+              {toolStatus.tools.length} 个工具 · {toolStatus.loaded.length} 个插件
+            </span>
+          )}
+        </div>
+        {toolStatus && toolStatus.tools.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1">
+            {toolStatus.tools.map((name) => (
+              <span key={name} className="chip bg-white/80 border border-sky2-300/50 font-mono text-[11px]">🔧 {name}</span>
+            ))}
+          </div>
+        )}
+        {toolStatus && Object.entries(toolStatus.errors).length > 0 && (
+          <div className="mt-2 space-y-1">
+            {Object.entries(toolStatus.errors).map(([pkg, err]) => (
+              <div key={pkg} className="text-[11px] text-sakura-500">⚠️ {pkg}: {err}</div>
+            ))}
+          </div>
+        )}
       </div>
 
       <details className="mt-5 rounded-2xl border border-sakura-300/40 bg-cream-100/40">
@@ -1082,8 +1204,99 @@ function Mem0Tab({ cfg, setMem0 }: { cfg: BotConfig['mem0']; setMem0: <K extends
       {/* 跳转 */}
       <div className="glass rounded-2xl p-5 text-center">
         <div className="text-sm text-ink-800 mb-2">📚 需要查看/管理/清空已存储的记忆？</div>
-        <a href="/#/memories" className="btn-primary">🧠 打开记忆管理页</a>
+        <Link to="/memories" className="btn-primary">🧠 打开记忆管理页</Link>
       </div>
+    </div>
+  );
+}
+
+/* ---------- 互动：情绪 & 主动搭话 ---------- */
+
+function InteractTab({
+  cfg, setMood, setProactive,
+}: {
+  cfg: BotConfig;
+  setMood: <K extends keyof BotConfig['mood']>(k: K, v: BotConfig['mood'][K]) => void;
+  setProactive: <K extends keyof BotConfig['proactive']>(k: K, v: BotConfig['proactive'][K]) => void;
+}) {
+  const p = cfg.proactive;
+  return (
+    <div className="space-y-6">
+      <Card title="💗 情绪状态机">
+        <p className="text-sm text-ink-800/60 mb-4">
+          让她有自己的心情，而不是每条消息都一个语气。心情 / 压力 / 疲惫会随聊天慢慢变化，
+          而且<b>好感是按人分开记的</b>——谁惹她不高兴只算在谁头上，不会迁怒别人。
+        </p>
+        <Checkbox label="启用情绪状态机" checked={cfg.mood.enabled} onChange={(v) => setMood('enabled', v)} />
+        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          五档情绪：日常 / 低落 / 生气 / 撒娇 / 困倦。状态只影响语气，不会把分数说出来；
+          长时间没人说话会慢慢回到基线。状态持久化在 <code className="bg-white/70 px-1 rounded">server/data/mood.json</code>。
+        </div>
+      </Card>
+
+      <Card title="🫧 主动搭话">
+        <p className="text-sm text-ink-800/60 mb-4">
+          群里安静太久时，她自己找话说一句。只会在有聊天记录的群里发生，且不会刷屏。
+        </p>
+        <Checkbox label="启用主动搭话" checked={p.enabled} onChange={(v) => setProactive('enabled', v)} />
+
+        <div className="grid md:grid-cols-3 gap-4 mt-5">
+          <Field label="扫描间隔（分钟）" hint="1-120">
+            <input
+              className="input" type="number" min={1} max={120}
+              value={p.checkIntervalMinutes}
+              onChange={(e) => setProactive('checkIntervalMinutes', Math.max(1, Math.min(120, +e.target.value)))}
+            />
+          </Field>
+          <Field label="群安静多久才开口（分钟）" hint="5-1440">
+            <input
+              className="input" type="number" min={5} max={1440}
+              value={p.minIdleMinutes}
+              onChange={(e) => setProactive('minIdleMinutes', Math.max(5, Math.min(1440, +e.target.value)))}
+            />
+          </Field>
+          <Field label="距她上次发言（分钟）" hint="10-2880">
+            <input
+              className="input" type="number" min={10} max={2880}
+              value={p.cooldownMinutes}
+              onChange={(e) => setProactive('cooldownMinutes', Math.max(10, Math.min(2880, +e.target.value)))}
+            />
+          </Field>
+          <Field label="活跃时段开始（点）" hint="0-23">
+            <input
+              className="input" type="number" min={0} max={23}
+              value={p.awakeStart}
+              onChange={(e) => setProactive('awakeStart', Math.max(0, Math.min(23, +e.target.value)))}
+            />
+          </Field>
+          <Field label="活跃时段结束（点）" hint="1-24">
+            <input
+              className="input" type="number" min={1} max={24}
+              value={p.awakeEnd}
+              onChange={(e) => setProactive('awakeEnd', Math.max(1, Math.min(24, +e.target.value)))}
+            />
+          </Field>
+          <Field label="每次触发概率（%）" hint="0-100">
+            <input
+              className="input" type="number" min={0} max={100} step={5}
+              value={Math.round(p.probability * 100)}
+              onChange={(e) => setProactive('probability', Math.max(0, Math.min(100, +e.target.value)) / 100)}
+            />
+          </Field>
+          <Field label="每群每天最多（次）" hint="1-20">
+            <input
+              className="input" type="number" min={1} max={20}
+              value={p.maxPerDay}
+              onChange={(e) => setProactive('maxPerDay', Math.max(1, Math.min(20, +e.target.value)))}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-5 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          触发条件：当前在活跃时段 → 群安静超过设定分钟数 → 距她上次发言超过冷却时间 → 按概率命中 → 当天未超过上限。
+          <br />注意：只对「机器人收到过消息」的群生效，重启后需要等群里有新消息才会重新纳入。
+        </div>
+      </Card>
     </div>
   );
 }

@@ -17,6 +17,7 @@ export default function Memories() {
 
   useEffect(() => {
     api<any>('/api/config').then((c) => setEnabled(c.mem0?.enabled)).catch(() => setEnabled(false));
+    void runList();
   }, []);
 
   const runPing = async () => {

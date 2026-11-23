@@ -74,6 +74,9 @@ export class QQClient {
   private reconnectAttempts = 0;
   private eventHandlers = new Map<string, Set<(d: any) => void>>();
   private gatewayURL = '';
+  private intents = 0;
+  private gatewayRetries = 0;
+  private stopped = false;
 
   constructor(opts: QQAPIOptions) {
     this.appId = opts.appId;
@@ -126,7 +129,10 @@ export class QQClient {
 
   async get<T = any>(path: string): Promise<T> {
     const r = await fetch(`${this.apiBase}${path}`, { headers: await this.authHeaders() });
-    if (!r.ok) throw new Error(`GET ${path} -> ${r.status}`);
+    if (!r.ok) {
+      const body = await r.text().catch(() => '');
+      throw new Error(`GET ${path} -> ${r.status} ${body.slice(0, 200)}`);
+    }
     return r.json();
   }
 
@@ -151,9 +157,13 @@ export class QQClient {
   }
 
   /** 发群聊消息（QQ 群） */
-  async sendGroupMessage(groupOpenId: string, content: string, replyMessageId?: string) {
+  async sendGroupMessage(groupOpenId: string, content: string, replyMessageId?: string, msgSeq?: number) {
     const body: Record<string, unknown> = { content };
-    if (replyMessageId) body.msg_id = replyMessageId;
+    if (replyMessageId) {
+      body.msg_id = replyMessageId;
+      // 同一个 msg_id 多次回复时必须递增 msg_seq，否则会被判为重复消息（40054005）
+      body.msg_seq = msgSeq ?? 1;
+    }
     return this.post(`/v2/groups/${groupOpenId}/messages`, body);
   }
 
@@ -193,14 +203,24 @@ export class QQClient {
    *     GROUP_AT_MESSAGE_CREATE            QQ 群 @机器人（具体数值请用官方定义）
    */
   async connectGateway(intents: number) {
+    this.intents = intents;
+    await this._ensureGateway();
+  }
+
+  /** 拿网关地址失败时按退避重试——否则本地实例会一直收不到任何消息 */
+  private async _ensureGateway() {
+    if (this.stopped) return;
     try {
       this.gatewayURL = await this.getGatewayURL();
       logger.info(`[QQ] 网关地址: ${maskWs(this.gatewayURL)}`);
-    } catch (e) {
-      logger.error('[QQ] 获取网关地址失败', e);
+    } catch (e: any) {
+      const delay = Math.min(30_000, 3_000 * Math.pow(1.5, this.gatewayRetries++));
+      logger.error(`[QQ] 获取网关地址失败，${Math.round(delay / 1000)}s 后重试`, e?.message ?? e);
+      setTimeout(() => void this._ensureGateway(), delay).unref?.();
       return;
     }
-    await this._wsConnect(intents);
+    this.gatewayRetries = 0;
+    await this._wsConnect(this.intents);
   }
 
   private async _wsConnect(intents: number) {
@@ -272,12 +292,14 @@ export class QQClient {
       }
     });
 
-    this.ws.on('close', () => {
-      logger.warn('[QQ] WebSocket 关闭，3s 后自动重连');
+    this.ws.on('close', (code: number, reason: Buffer) => {
+      if (this.stopped) return;
+      const why = reason?.toString?.() ?? '';
+      logger.warn(`[QQ] WebSocket 关闭 code=${code}${why ? ` reason=${why}` : ''}，稍后自动重连`);
       if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
       // 指数退避重连
       const delay = Math.min(30_000, 3_000 * Math.pow(1.4, this.reconnectAttempts++));
-      setTimeout(() => this._wsConnect(intents), delay);
+      setTimeout(() => void this._ensureGateway(), delay).unref?.();
     });
 
     this.ws.on('error', (e) => {
@@ -287,6 +309,7 @@ export class QQClient {
   }
 
   async close() {
+    this.stopped = true;
     if (this.tokenRefreshTimer) clearTimeout(this.tokenRefreshTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.ws?.close();

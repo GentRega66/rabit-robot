@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, type LogEntry, type BotConfig } from '../api';
 
 interface Props { ws: WebSocket | null }
@@ -52,6 +53,34 @@ export default function Dashboard({ ws }: Props) {
         <p className="text-sm text-ink-800/60">一眼看完运行状态</p>
       </div>
 
+      {/* 主页立绘 */}
+      <div className="glass rounded-3xl overflow-hidden">
+        <div className="grid md:grid-cols-[1fr_300px]">
+          <div className="p-6 md:p-8 flex flex-col justify-center order-2 md:order-1">
+            <h3 className="text-2xl font-bold text-ink-900">欢迎回来～</h3>
+            <p className="text-sm text-ink-800/60 mt-1.5">
+              Rabbit Robot 已就位，网关、记忆和插件都在正常运转，今天的消息也交给我吧！
+            </p>
+            <div className="flex flex-wrap gap-2 mt-4">
+              <span className="chip bg-white/70 border border-sakura-300/50 text-ink-800">{modeLabel}</span>
+              <span className="chip bg-white/70 border border-sky2-300/50 text-sky2-600">
+                {config ? `${config.activeLLM.providerId}/${config.activeLLM.modelId}` : '模型加载中…'}
+              </span>
+              <span className="chip bg-white/70 border border-cream-300/60 text-ink-800">
+                🧩 {config?.plugins.enable.length ?? 0} 个插件
+              </span>
+            </div>
+          </div>
+          <div className="relative order-1 md:order-2 flex items-center justify-center bg-gradient-to-b from-sky2-100/40 via-cream-100/50 to-cream-200/40 p-4">
+            <img
+              src="/home-hero.jpg"
+              alt="Rabbit Robot 吉祥物"
+              className="w-full max-h-[300px] md:max-h-[400px] object-contain rounded-2xl shadow-soft"
+            />
+          </div>
+        </div>
+      </div>
+
       {/* 数据卡片 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
@@ -83,13 +112,25 @@ export default function Dashboard({ ws }: Props) {
       {/* 快速操作 */}
       <div className="glass rounded-2xl p-5 flex flex-wrap items-center gap-3">
         <button className="btn-primary" onClick={restart}>🔄 重启机器人</button>
-        <a className="btn-ghost" href="/#/config">⚙️ 前往配置</a>
-        <a className="btn-ghost" href="/#/plugins">🧩 插件管理</a>
-        <a className="btn-ghost" href="/#/logs">📜 查看日志</a>
+        <Link className="btn-ghost" to="/config">⚙️ 前往配置</Link>
+        <Link className="btn-ghost" to="/plugins">🧩 插件管理</Link>
+        <Link className="btn-ghost" to="/logs">📜 查看日志</Link>
         <div className="ml-auto text-xs text-ink-800/60">
           监听 <b>{config?.server.host}:{config?.server.port}</b> ·
           QQ Sandbox: <b>{String(config?.qq.sandbox)}</b>
         </div>
+      </div>
+
+      {/* 互动能力状态 */}
+      <div className="glass rounded-2xl px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-ink-800/60">互动能力</span>
+        <span className={`chip ${config?.mood.enabled ? 'bg-sakura-300/50 text-sakura-500' : 'bg-gray-100 text-gray-500'}`}>
+          💗 情绪状态机 · {config?.mood.enabled ? '已启用' : '已关闭'}
+        </span>
+        <span className={`chip ${config?.proactive.enabled ? 'bg-sky2-300/50 text-sky2-600' : 'bg-gray-100 text-gray-500'}`}>
+          🫧 主动搭话 · {config?.proactive.enabled ? `每 ${config.proactive.checkIntervalMinutes} 分钟扫描` : '已关闭'}
+        </span>
+        <Link className="ml-auto text-sky2-600 hover:underline" to="/config">调整 →</Link>
       </div>
 
       {/* 最近日志 */}

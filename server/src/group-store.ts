@@ -87,6 +87,21 @@ export class GroupStore {
     }
   }
 
+  /**
+   * 自动登记群成员：每个 userId 只需一个昵称条目，之后由用户在控制台编辑。
+   * 已存在的条目（尤其是用户改过的）绝不覆盖。
+   */
+  rememberMember(guildId: string, userId: string, seenName: string) {
+    if (!userId) return;
+    const p = this.getOrCreate(guildId);
+    if (p.nicknames[userId]) return;
+
+    const name = (seenName || '').trim() || `群友${userId.slice(-4)}`;
+    p.nicknames[userId] = name;
+    this.persist();
+    logger.info(`[group-store] + 登记群成员 ${name} (${userId.slice(0, 8)}…) @ ${p.name}`);
+  }
+
   remove(guildId: string) {
     delete this.store[guildId];
     this.persist();
@@ -97,14 +112,34 @@ export class GroupStore {
     const p = this.get(guildId);
     if (!p) return '';
     const parts: string[] = [];
-    if (p.impression) parts.push(`## 这个群（${p.name}）的印象\n${p.impression}`);
-    if (Object.keys(p.jargon).length) {
-      const dict = Object.entries(p.jargon).map(([k, v]) => `- 「${k}」 = ${v}`).join('\n');
+
+    // 称呼规则优先级最高：人格卡 / 这里的称呼 > 昵称 > 不确定就不点名
+    const addrEntries = Object.entries(p.addresses ?? {}).filter(([, v]) => v?.trim());
+    if (addrEntries.length) {
+      const lines = addrEntries
+        .map(([uid, alias]) => {
+          const nick = p.nicknames[uid];
+          return `- ${nick ? `昵称「${nick}」` : `用户 ${uid.slice(0, 8)}…`}（id ${uid}）：必须称呼为「${alias}」${nick ? `，不要叫「${nick}」` : ''}`;
+        })
+        .join('\n');
+      parts.push(`## 称呼规则（优先级最高，高于昵称）
+${lines}
+
+上面这些人有专属称呼，说话时用称呼，不要用昵称。人格卡里写明的称呼同样优先于昵称。
+没有被指定称呼的人，直接叫他的昵称；连昵称都不确定时不要硬起名字，用「你」或者尽量不点名。`);
+    }
+
+    const impression = p.impression || p.auto?.impression || '';
+    if (impression) parts.push(`## 这个群（${p.name}）的印象\n${impression}`);
+    // 手填的黑话优先，自动整理的作为补充
+    const jargon = { ...(p.auto?.jargon ?? {}), ...p.jargon };
+    if (Object.keys(jargon).length) {
+      const dict = Object.entries(jargon).map(([k, v]) => `- 「${k}」 = ${v}`).join('\n');
       parts.push(`## 这个群的黑话词典\n${dict}\n（在这个群里聊天时，如果你看到这些黑话，按上面的解释去理解和回应）`);
     }
     if (Object.keys(p.nicknames).length) {
       const dict = Object.entries(p.nicknames).map(([k, v]) => `- 用户 "${k}" 外号/常被称呼为 ${v}`).join('\n');
-      parts.push(`## 这个群的昵称映射\n${dict}`);
+      parts.push(`## 这个群的昵称映射\n${dict}\n（昵称用于分辨"别人在说谁"，不一定是你对他的称呼）`);
     }
     if (p.paused) parts.push(`⚠️ **注意：这个群已经暂停回复机器人消息，不要再主动说话。**`);
     return parts.join('\n\n');

@@ -1,0 +1,11 @@
+{
+  "name": "@deepseek-ai/dsh-tools",
+  "version": "0.0.1-local",
+  "description": "Local compatibility shim for @deepseek-ai/dsh-tools (tool definition helpers only)",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./lib/index.js": "./index.js"
+  }
+}

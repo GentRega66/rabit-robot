@@ -72,15 +72,33 @@ export interface BotReply {
   replyMessageId?: string;
 }
 
+/** 会话键：QQ 群用 group_openid，频道用 guild/channel */
+export function sessionKeyOf(msg: ChatMessage): string {
+  return msg.groupOpenid || msg.guildId || msg.channelId;
+}
+
+/** 群聊里的一条消息记录（不带 raw，供上下文使用） */
+export interface TranscriptLine {
+  userId: string;
+  username: string;
+  content: string;
+  at: number;
+}
+
 export interface ChatAdapter {
   readonly name: string;
-  handle(msg: ChatMessage, ctx: BotContext): Promise<BotReply | null>;
+  handle(msg: ChatMessage, ctx: BotContext, recent?: TranscriptLine[]): Promise<BotReply | null>;
 }
 
 export interface BotContext {
   config: BotConfig;
   sendReply(reply: BotReply): Promise<void>;
   log(level: LogLevel, message: string, meta?: unknown): void;
+  /** DSH 工具桥接（未启用时为空） */
+  dshTools?: {
+    toolInfos: Array<{ name: string; description?: string; parameters?: any }>;
+    call(name: string, args: any): Promise<unknown>;
+  };
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'debug';
@@ -131,7 +149,20 @@ export interface GroupProfile {
   name: string;
   impression: string;
   jargon: Record<string, string>;
+  /** userId -> 群里看到的昵称，仅用于认人（听别人提到谁时用） */
   nicknames: Record<string, string>;
+  /** userId -> 对他的称呼，优先级高于昵称（比如"老爸"） */
+  addresses?: Record<string, string>;
+  /** 自动整理的群资料（LLM 周期性生成；手填的 impression/jargon 优先） */
+  auto?: {
+    impression: string;
+    jargon: Record<string, string>;
+    updatedAt: number;
+  };
+  /** 自动整理的历史归档（最近若干次） */
+  archive?: Array<{ at: number; impression: string; jargon: Record<string, string> }>;
+  /** 距上次自动整理累计了多少条消息 */
+  digestPending?: number;
   personaOverride?: Persona | null;
   lastActiveAt: number;
   paused?: boolean;
@@ -143,6 +174,30 @@ export interface Mem0Config {
   topK: number;
   autoStore: boolean;
   scope: 'all' | 'user-only' | 'group-only';
+}
+
+// ================== 情绪 & 主动搭话 ==================
+export interface MoodConfig {
+  /** 是否启用情绪状态机 */
+  enabled: boolean;
+}
+
+export interface ProactiveConfig {
+  /** 是否启用主动搭话 */
+  enabled: boolean;
+  /** 每隔多少分钟检查一次 */
+  checkIntervalMinutes: number;
+  /** 群里至少安静多少分钟才考虑搭话 */
+  minIdleMinutes: number;
+  /** 距上次机器人发言至少多少分钟 */
+  cooldownMinutes: number;
+  /** 免打扰时段起止（小时，左闭右开） */
+  awakeStart: number;
+  awakeEnd: number;
+  /** 每次检查的搭话概率 */
+  probability: number;
+  /** 每天最多主动搭话次数（按会话） */
+  maxPerDay: number;
 }
 
 // ================== 全量配置 ==================
@@ -158,8 +213,11 @@ export interface BotConfig {
   activeEmbedder?: ActiveEmbedder;
   persona: Persona;
   mem0: Mem0Config;
+  mood: MoodConfig;
+  proactive: ProactiveConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
+  dshPlugins: { enabled: boolean; dir: string; packages: string[] };
 }
 
 // ================== Mem0 返回结构（摘自官方 v3） ==================

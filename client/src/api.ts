@@ -63,6 +63,14 @@ export interface GroupProfile {
   impression: string;
   jargon: Record<string, string>;
   nicknames: Record<string, string>;
+  addresses?: Record<string, string>;
+  auto?: {
+    impression: string;
+    jargon: Record<string, string>;
+    updatedAt: number;
+  };
+  archive?: Array<{ at: number; impression: string; jargon: Record<string, string> }>;
+  digestPending?: number;
   personaOverride?: Persona | null;
   lastActiveAt: number;
   paused?: boolean;
@@ -75,6 +83,21 @@ export interface Mem0Config {
   scope: 'all' | 'user-only' | 'group-only';
 }
 
+export interface MoodConfig {
+  enabled: boolean;
+}
+
+export interface ProactiveConfig {
+  enabled: boolean;
+  checkIntervalMinutes: number;
+  minIdleMinutes: number;
+  cooldownMinutes: number;
+  awakeStart: number;
+  awakeEnd: number;
+  probability: number;
+  maxPerDay: number;
+}
+
 export interface BotConfig {
   server: { port: number; host: string };
   qq: { appId: string; appSecret: string; sandbox: boolean };
@@ -83,8 +106,11 @@ export interface BotConfig {
   activeLLM: ActiveLLM;
   persona: Persona;
   mem0: Mem0Config;
+  mood: MoodConfig;
+  proactive: ProactiveConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
+  dshPlugins: { enabled: boolean; dir: string; packages: string[] };
 }
 
 export interface Mem0Memory {

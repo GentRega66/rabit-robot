@@ -12,14 +12,17 @@
     "dev:server": "npm --workspace server run dev",
     "dev:client": "npm --workspace client run dev",
     "build": "npm --workspaces run build",
-    "start": "npm --workspace server run start"
+    "start": "npm --workspace server run start",
+    "postinstall": "node scripts/ensure-dsh-shim.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
   },
   "dependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/dsh-tools": "file:vendor/dsh-tools-shim",
     "@qdrant/js-client-rest": "^1.18.0",
-    "better-sqlite3": "^11.9.1",
+    "better-sqlite3": "^12.6.2",
     "mem0ai": "^3.3.1"
   }
 }

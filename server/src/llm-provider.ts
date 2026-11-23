@@ -135,6 +135,84 @@ export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
   }
 }
 
+// ============ 带工具调用的 chat（仅 openai-chat 协议） ============
+export interface ToolSpec {
+  name: string;
+  description?: string;
+  /** JSON Schema（OpenAI function parameters） */
+  parameters?: any;
+}
+
+/**
+ * 允许模型通过 function calling 调用外部工具（DSH 工具桥接）。
+ * 其它协议暂不支持 tools，退回普通 chat。
+ */
+export async function chatWithTools(
+  p: LLMProvider,
+  opts: ChatOptions,
+  tools: ToolSpec[],
+  callTool: (name: string, args: any) => Promise<unknown>,
+): Promise<string> {
+  if (p.protocol !== 'openai-chat' || tools.length === 0) return chat(p, opts);
+
+  const url = `${p.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${p.apiKey}`,
+  };
+  const messages: any[] = opts.messages.map((m) => ({ role: m.role, content: m.content }));
+
+  for (let round = 0; round < 3; round++) {
+    const body: any = {
+      model: opts.model,
+      messages,
+      // 工具调用参数可能较长，给足额度；最终回复仍会在上游被截短
+      max_tokens: Math.max(opts.max_tokens ?? 120, 400),
+      temperature: opts.temperature ?? 0.8,
+      tools: tools.map((t) => ({
+        type: 'function',
+        function: { name: t.name, description: t.description ?? '', parameters: t.parameters ?? { type: 'object', properties: {} } },
+      })),
+      tool_choice: 'auto',
+    };
+
+    const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
+    }
+    const json: any = await resp.json();
+    const message = json?.choices?.[0]?.message;
+    if (!message) return '';
+
+    const calls = message.tool_calls;
+    if (!Array.isArray(calls) || calls.length === 0) {
+      return (message.content ?? '').trim();
+    }
+
+    messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: calls });
+    for (const call of calls) {
+      const name = call?.function?.name ?? '';
+      let args: any = {};
+      try { args = JSON.parse(call?.function?.arguments || '{}'); } catch { /* 保持空对象 */ }
+      let result: unknown;
+      try {
+        result = await callTool(name, args);
+      } catch (e: any) {
+        result = { error: e?.message ?? String(e) };
+      }
+      const content = typeof result === 'string' ? result : JSON.stringify(result);
+      messages.push({
+        role: 'tool',
+        tool_call_id: call?.id ?? name,
+        content: content.length > 3000 ? `${content.slice(0, 3000)}…` : content,
+      });
+    }
+  }
+  logger.warn('[llm-provider] 工具调用轮数超过上限，返回空回复');
+  return '';
+}
+
 // ----- OpenAI-compatible（含 deepseek / 中转站） -----
 async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<string> {
   const body: any = {

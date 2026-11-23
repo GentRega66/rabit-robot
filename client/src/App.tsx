@@ -52,8 +52,12 @@ export default function App() {
         {/* 顶栏 */}
         <header className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sakura-400 to-sky2-500 flex items-center justify-center text-2xl shadow-soft">
-              🐰
+            <div className="w-12 h-12 rounded-2xl overflow-hidden shadow-soft ring-2 ring-white/70">
+              <img
+                src="/home-hero.jpg"
+                alt="Rabbit Robot 吉祥物"
+                className="w-full h-full object-cover object-[center_16%]"
+              />
             </div>
             <div>
               <h1 className="text-2xl font-bold tracking-wide text-ink-900">New Bot</h1>

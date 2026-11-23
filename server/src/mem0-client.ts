@@ -156,9 +156,20 @@ export class Mem0Client {
       const filters: any = {};
       if (scope.userId) filters.user_id = scope.userId;
       if (scope.agentId) filters.agent_id = scope.agentId;
-      const r = await (m as any).search(' ', { filters, limit: 200 });
-      return (r?.results ?? []);
-    } catch {
+      // 直接列举，不做向量检索（空 query 会让检索返回 0 条）
+      const opts: any = { topK: 300 };
+      if (Object.keys(filters).length) opts.filters = filters;
+      const r = await (m as any).getAll(opts);
+      return (r?.results ?? []).map((x: any) => ({
+        id: x.id,
+        memory: x.memory,
+        user_id: x.user_id ?? null,
+        agent_id: x.agent_id ?? null,
+        categories: x.categories,
+        created_at: x.created_at,
+      }));
+    } catch (e: any) {
+      logger.warn('[mem0] list failed', e.message ?? e);
       return [];
     }
   }

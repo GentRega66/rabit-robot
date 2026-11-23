@@ -1,4 +1,4 @@
-import type { ChatMessage, Persona, LLMProvider } from './types.js';
+import type { ChatMessage, Persona, LLMProvider, TranscriptLine } from './types.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
 
@@ -39,20 +39,18 @@ function hardSkip(content: string): ShouldReplyResult | null {
 
 // ========== 第二层：LLM 判定（极简 prompt，1 token 输出） ==========
 
-const DECIDE_SYSTEM_PROMPT = `你是一个群聊里的AI机器人"{{persona_name}}"，正在观察群里的对话。
+const DECIDE_SYSTEM_PROMPT = `你是群里的常驻成员「{{persona_name}}」，一直在看大家聊天。
 
-你的任务是判断：对于下面这条群消息，"{{persona_name}}" 要不要主动接话？
+判断：这条消息，你要不要顺口接一句？
 
-判定标准（符合任一则接话）：
-- 消息直接或间接提到了你（你的名字、身份、兴趣爱好）
-- 消息在向你提问或寻求回应
-- 消息里有强烈的情绪表达，接话能让气氛更暖
-- 群聊冷了好一会儿，这条消息是个不错的切入机会
+**默认倾向于接**：群里正常闲聊、吐槽、提问、分享情绪、有人提到你（名字/身份/爱好）、气氛冷下来时，都算可以接。
+你接话是为了参与聊天，不是为了回答每个问题，所以哪怕只是附和一句也可以。
 
-不要接话：
-- 消息明显是发给别人的，跟你无关
-- 消息是纯闲聊流水账，没你插话的空间
-- 刚有人 @你回过，紧接着又一条，别太话痨
+**可以不接**：
+- 明显是两个人之间的私密对话，或有人说"别管""不是问你"
+- 消息里 @ 的是别人而不是你，内容也明显是冲那个人说的
+- 纯链接、纯表情、纯命令、系统消息
+- 你刚刚已经连着说了好几条，再插话会刷屏
 
 只输出一个单词：REPLY 或 SKIP。不要解释，不要加别的。`;
 
@@ -69,7 +67,7 @@ export async function shouldReplyLLM(
   modelId: string,
   msg: ChatMessage,
   persona?: Persona,
-  recentHistory?: ChatMessage[],
+  recentHistory?: TranscriptLine[],
 ): Promise<ShouldReplyResult> {
   // --- 0. provider 不可用 → 退化为必接（不要误杀） ---
   if (!provider || !provider.apiKey) {
@@ -87,7 +85,8 @@ export async function shouldReplyLLM(
   let contextBlock = '';
   if (recentHistory && recentHistory.length > 0) {
     contextBlock = '\n最近群聊：\n' + recentHistory
-      .map(m => `  [${m.username}] ${m.content.slice(0, 120)}`)
+      .slice(-8)
+      .map((m) => `  [${m.username}] ${m.content.slice(0, 120)}`)
       .join('\n') + '\n';
   }
 
@@ -133,6 +132,7 @@ function buildPersonaHints(persona?: Persona): string {
   hints.push(`\n\n关于"${persona.name}"的提示（帮你判断是否提到了你）：`);
 
   if (persona.species) hints.push(`- 身份/种族：${persona.species}`);
+  if (persona.oneLineIntro) hints.push(`- 你平时是这样的人：${persona.oneLineIntro}`);
   if (persona.traits) {
     const t = persona.traits as any;
     if (typeof t === 'object') {

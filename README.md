@@ -1,55 +1,194 @@
-# 🌸 New Bot
+# 🐰 Rabbit Robot
 
-基于 **QQ Agent 官方机器人协议** 的可扩展 QQ 机器人，支持：
+一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话和插件系统。
 
-- 🐧 底层走 QQ 官方机器人网关（`@qq-guild-sdk` WebSocket + REST）
-- 🏠 **本地模式**：直接调用 LLM API，消耗本机 Token
-- 🌐 **DSH 转发模式**：只把消息 POST 到 DSH 侧 Webhook，由 DSH 负责回复（Token 走 DSH）
-- 🧩 插件扩展：内置插件 + 外部目录动态加载
-- 🎐 奶油粉蓝二次元风控制台（React + Tailwind），实时日志、热重载配置
+- 🐧 QQ 群 / 频道机器人（官方 WebSocket 网关）
+- 🧠 长期记忆（Mem0）＋ 群聊上下文
+- 💗 情绪状态机（按人好感、五档情绪、随时间衰减）
+- 💬 主动搭话（群安静太久时自己开口）
+- 👥 群聊管理（群印象、群黑话、昵称/称呼映射、暂停）
+- 🧩 插件系统（内置 / 外部插件 / DeepSeek Harness 工具插件）
+- 🎐 配置保存即热重载
 
-## 📁 目录结构
+---
 
-```
-new-bot/
-├── server/                  # Node.js 后端：QQ 协议 + 适配器 + 插件 + API
-│   ├── src/
-│   │   ├── index.ts         # 入口（REST + WS）
-│   │   ├── engine.ts        # 核心引擎
-│   │   ├── qq-adapter.ts    # QQ 官方协议封装
-│   │   ├── adapters.ts      # Local LLM / DSH 转发
-│   │   ├── plugin-manager.ts# 插件加载 / 分发
-│   │   ├── plugins/         # 内置插件（echo / help / weather）
-│   │   └── …
-│   └── config.example.yaml
-├── client/                  # React 前端控制台
-│   └── src/pages/           # Dashboard / Config / Plugins / Logs
-└── plugins/                 # ← 放你自己的外部插件
-```
+## 1. 环境要求
 
-## 🚀 快速开始
+| 项目 | 要求 |
+| --- | --- |
+| Node.js | **20 LTS 及以上**（推荐 20 / 22，Node 24 也可用） |
+| npm | 10+ |
+| 操作系统 | Windows / macOS / Linux |
+
+> 首次安装会用到 `better-sqlite3`（Mem0 的本地存储）。如果你用的是 Node 24 且本机没有 Python / MSVC，安装脚本可能编译失败，见文末「常见问题」。
+
+---
+
+## 2. 快速开始
+
+### 2.1 准备 QQ 机器人
+
+1. 打开 [QQ 开放平台](https://q.qq.com/)，创建机器人，拿到 **AppID** 和 **AppSecret**。
+2. 在「开发设置」里开启需要的权限：
+   - 群聊 @ 消息（必须）
+   - 接收所有群消息（可选，开启后机器人才能“读懂”别人没 @ 它的聊天）
+   - 主动消息（可选，想用「主动搭话」必须开通）
+3. 把机器人拉进你的群。
+
+### 2.2 安装与启动
 
 ```bash
-# 1. 安装依赖
+# 安装依赖
 npm install
 
-# 2. 复制示例配置
-cp server/config.example.yaml server/config.local.yaml
-# 然后编辑：填入 QQ AppID / AppSecret、选择模式、填模型 Key
+# 复制一份本地配置（也可以直接跳过，启动后在控制台填）
+cp server/config.example.yaml server/config.local.yaml   # Windows: copy server\config.example.yaml server\config.local.yaml
 
-# 3. 同时启动前后端（开发模式）
+# 同时启动后端 + 前端
 npm run dev
-
-# 或分别启动
-npm run dev:server      # 后端 http://localhost:7788
-npm run dev:client      # 前端 http://localhost:5173
 ```
 
-打开 http://localhost:5173 → 配置 → 保存，机器人就会连接 QQ 网关啦 ✨
+启动后：
 
-## 🧩 写一个插件
+- 控制台：http://localhost:5173
+- 后端 API：http://localhost:7788
 
-在 `plugins/<你的id>/index.js`：
+也可以分开启动：
+
+```bash
+npm run dev:server   # 只启动后端
+npm run dev:client   # 只启动前端
+```
+
+### 2.3 在控制台完成配置
+
+打开 http://localhost:5173 → 左侧「配置」：
+
+| 标签页 | 填什么 |
+| --- | --- |
+| **运行模式** | 一般选「本地 LLM」；已有 DSH 服务可切「DSH 转发」 |
+| **QQ** | AppID、AppSecret；测试环境可开沙盒 |
+| **LLM** | 添加 Provider（Base URL、协议、API Key），获取/填写模型，选激活模型 |
+| **人设** | 角色名、性格、说话风格、称呼与关系、示例对话 |
+| **记忆** | 开启 Mem0，选择 embedding 模型 |
+| **互动** | 情绪状态机、主动搭话的开关与参数 |
+| **DSH** | 仅 DSH 转发模式需要 |
+| **插件** | 启用内置/外部插件、挂载 DSH 工具插件 |
+
+点「保存」即热重载，不需要重启；QQ 网关会重新连接，日志里出现 `机器人在线 ✨` 就成功了。
+
+---
+
+## 3. 配置文件
+
+配置保存在 `server/config.local.yaml`（已加入 `.gitignore`，不会进仓库）。控制台保存后会写回这个文件。
+
+主要字段：
+
+```yaml
+server:
+  port: 7788
+  host: 0.0.0.0
+
+qq:
+  appId: "你的 AppID"
+  appSecret: "你的 AppSecret"
+  sandbox: false          # 测试环境可开
+
+mode: local               # local | dsh
+
+providers:                # 可配置多个 Provider
+  - id: deepseek
+    name: DeepSeek
+    baseUrl: https://api.deepseek.com
+    protocol: openai-chat
+    apiKey: sk-xxx
+    models:
+      - id: deepseek-chat
+        name: deepseek-chat
+
+activeLLM:
+  providerId: deepseek
+  modelId: deepseek-chat
+
+activeEmbedder:           # Mem0 需要；不填会尝试用 activeLLM 同 Provider
+  providerId: zhipu
+  modelId: embedding-3
+  dimension: 2048
+
+persona:                  # 人设，详见控制台「人设」页
+  name: 爱弥斯
+  ...
+
+mem0:
+  enabled: true
+  topK: 5
+  autoStore: true
+  scope: all              # all | user-only | group-only
+
+mood:
+  enabled: true
+
+proactive:
+  enabled: true
+  checkIntervalMinutes: 10
+  minIdleMinutes: 90
+  cooldownMinutes: 180
+  awakeStart: 9
+  awakeEnd: 23
+  probability: 0.25
+  maxPerDay: 3
+
+plugins:
+  dir: ./plugins
+  enable: [echo, help, weather]
+
+dshPlugins:               # DeepSeek Harness 工具插件
+  enabled: false
+  dir: ./dsh-plugins
+  packages: []
+```
+
+---
+
+## 4. 功能说明
+
+### 4.1 人设与称呼
+
+- 人设字段包括：姓名、年龄、性别、一句话介绍、性格五维、说话风格（口癖/语气词/禁词）、规则、关系与称呼、背景故事、示例对话。
+- **称呼优先级**：人格卡/群配置里写明的称呼（如「老爸」）＞ 群昵称 ＞ 直接叫「你」。
+- 群里的昵称只用于**认人**，不影响机器人怎么称呼对方。
+
+### 4.2 群聊管理（群聊页）
+
+- 机器人第一次收到某个群的消息时，会自动建立群配置（名为 `QQ群 xxxxxx`，可点击 ✏️ 改名）。
+- **成员昵称**会自动登记（`userId → 昵称`），你也可以手动编辑；旁边还能单独设置**称呼**。
+- **群印象 / 群黑话**：每累计 30 条群消息自动用当前模型整理并归档，也可点「立即整理」。
+- **暂停**：暂停后该群不再回复（仍会记录消息）。
+- 群聊上下文：机器人会保留每个群最近 20 条全部消息，用来理解“别人在聊什么”。
+
+### 4.3 长期记忆（Mem0）
+
+- 开启后，机器人会按用户/群隔离地存取记忆，回复时自动召回相关记忆。
+- 「记忆」页可查看、搜索、按用户/群筛选、删除记忆。
+- 抽取语言由记忆模型决定，可能中英混杂。
+
+### 4.4 情绪与主动搭话
+
+- 每条消息会异步做一次轻量情绪判定，维护「心情 / 压力 / 疲惫」和**按人分开的好感**。
+- 五档情绪：日常、低落、生气、撒娇、困倦；长时间没人说话会衰减回基线。
+- 主动搭话只在满足条件时触发：白天时段、群安静足够久、距离上次发言超过冷却时间、当天次数未超限。
+- 参数都在「配置 → 互动」里。
+
+### 4.5 插件
+
+插件中心（`/plugins`）支持：
+
+- 查看内置插件（`server/src/plugins`）和外部插件（`plugins/`）
+- 一键启用 / 停用（热重载）
+- 输入 id 添加外部插件
+
+外部插件写法：在 `plugins/<id>/index.js` 导出：
 
 ```js
 export const plugin = {
@@ -61,37 +200,126 @@ export const plugin = {
     if (msg.content === '你好') {
       await ctx.sendReply({
         channelId: msg.channelId,
-        content: '你好呀～ (｡•̀ᴗ-)✧',
+        content: '你好呀～',
         replyMessageId: msg.id,
       });
-      return true;            // true = 拦截，不再交给 LLM
+      return true;   // 拦截，不再交给 LLM
     }
-    return null;               // null = 继续下一个插件/默认适配器
+    return null;     // 不处理，继续后续插件
   },
 };
 export default plugin;
 ```
 
-然后到控制台 **配置 → 插件 → + 添加**，输入 `hello` 保存即可，会热重载 🎐
+### 4.6 DeepSeek Harness 工具插件
 
-## 🎐 两种运行模式
+可以把 DSH 市场的 **tool 型插件**挂载给机器人，让模型在聊天中自动调用工具：
 
-| 模式 | 谁回复 | 消耗谁的 Token | 适合场景 |
-| --- | --- | --- | --- |
-| **local** | 本机 LLM API | 本机 API Key | 单机部署、快速验证 |
-| **dsh** | DSH 侧 Webhook | DSH 自己配置的 Key | 统一后端、多机器人集群 |
+1. 到 [DSH 开放插件市场](https://dshopen.org/zh/) 找插件，在本项目里安装：
+   ```bash
+   npm install <插件包名>
+   ```
+2. 打开「插件中心」→「🐋 DeepSeek Harness 工具插件」→ 添加包名 → 启用。
 
-DSH 返回结构：`{ "content": "回复内容" }`，New Bot 会自动转发到群。
+限制：
 
-## 🎨 控制台
+- 只支持纯工具插件；依赖 DSH agent / 会话 / 沙箱 / 界面服务的插件会加载失败（页面会显示原因）。
+- 工具调用目前只对 `openai-chat` 协议的 Provider 生效。
 
-- **仪表盘**：运行模式、模型、插件数、今日消息、最近日志
-- **配置**：QQ 凭据 / 模式 / LLM / DSH / 插件，**保存即热重载**
-- **插件**：内置插件一览 + 开发指南
-- **日志**：WebSocket 实时日志，支持级别过滤、自动滚动
+---
 
-## 📝 提示
+## 5. 控制台页面
 
-- QQ 官方机器人分「频道机器人」和「群机器人」两套权限。本项目走的是 **频道机器人**（官方协议 `@qq-guild-sdk`），`on('at_message_create')` 监听 @机器人 的消息。
-- 如果你开通的是 **QQ 群聊** 权限，需要在 `qq-adapter.ts` 里补充对应事件（群聊 API 与频道 API 不同）。
-- 生产部署：把 `server` 用 `npm run build` 编译，`plugins/` 目录一起打包，用 PM2 / Docker 拉起即可。
+| 页面 | 用途 |
+| --- | --- |
+| **仪表盘** | 运行模式、模型、插件数、今日消息、最近日志 |
+| **群聊** | 群印象、黑话、昵称/称呼、暂停、自动整理归档 |
+| **记忆** | 查看 / 搜索 / 删除 Mem0 记忆 |
+| **配置** | QQ、LLM、人设、记忆、互动、DSH、插件、高级设置 |
+| **插件中心** | 插件启停、添加外部插件、DSH 工具插件、开发指南 |
+| **日志** | WebSocket 实时日志、级别过滤、自动滚动 |
+
+---
+
+## 6. 常见问题
+
+**Q：机器人不回消息？**
+
+- 先确认日志里出现 `机器人在线 ✨`。
+- 群聊默认只推送 @ 机器人的消息；不 @ 时是否回复由模型「读空气」决定。
+- 想在群里看到所有消息（并理解他人聊天），需在开放平台开启「接收所有消息」。
+- 检查该群是否被暂停。
+
+**Q：两台电脑同时跑同一个机器人，回复重复 / 发消息失败？**
+
+- 同一个 AppID 只应运行一个实例，否则会互抢被动回复配额、重复回复。
+- 停掉其中一个，或给本地换一个 AppID / 使用沙盒环境。
+
+**Q：主动搭话发不出去，日志报 40034105？**
+
+- 那是「主动消息」权限未开通，属于 QQ 平台权限，不是代码问题。
+
+**Q：Windows 下 `npm install` 报 `EEXIST ... node_modules\@new-bot\...`？**
+
+- 删除 `node_modules/@new-bot` 后重新执行 `npm install`。
+
+**Q：Node 24 安装 `better-sqlite3` 编译失败？**
+
+- 本机缺少 Python / MSVC 时无法本地编译。可改用 Node 20/22，或手动放入官方预编译二进制后重新安装依赖。
+
+**Q：改了配置没生效？**
+
+- 控制台保存会自动热重载；如果只改了 YAML，需重启 `npm run dev`。
+
+---
+
+## 7. 生产部署
+
+```bash
+npm run build        # 构建前后端
+npm run start        # 启动后端（默认 7788）
+```
+
+- 前端产物在 `client/dist`，用 Nginx / Caddy 等静态托管，并把 `/api` 与 `/ws` 反向代理到后端。
+- 内置插件以 TypeScript 文件动态加载，生产环境建议使用 **Node 24**（原生类型剥离），或用 `tsx` 运行后端。
+- 后端建议用 PM2 / systemd / Docker 守护；`plugins/`、`server/data/` 需要持久化。
+- 建议只对外暴露前端，后端 `7788` 不直接公网开放。
+
+---
+
+## 8. 目录结构
+
+```
+rabbit-robot/
+├── server/
+│   ├── src/
+│   │   ├── index.ts            # REST + WebSocket 入口
+│   │   ├── engine.ts           # 消息分发核心
+│   │   ├── qq-client.ts        # QQ 网关 / 发送消息
+│   │   ├── qq-adapter.ts       # 事件解析（@、昵称、引用）
+│   │   ├── adapters.ts         # 本地 LLM / DSH 适配器
+│   │   ├── llm-provider.ts     # 多协议模型调用 + 工具调用
+│   │   ├── persona-compiler.ts # 人设 → System Prompt
+│   │   ├── mood.ts             # 情绪状态机
+│   │   ├── proactive.ts        # 主动搭话
+│   │   ├── mem0-client.ts      # 长期记忆
+│   │   ├── group-store.ts      # 群配置
+│   │   ├── group-digest.ts     # 群印象 / 黑话整理
+│   │   ├── dsh-bridge.ts       # DSH 工具插件桥接
+│   │   ├── plugin-manager.ts   # 插件加载
+│   │   └── plugins/            # 内置插件
+│   ├── data/                   # 记忆、情绪、群配置（运行时生成）
+│   └── config.local.yaml       # 本地配置（不入库）
+├── client/                     # React + Tailwind 控制台
+├── plugins/                    # 外部插件
+├── vendor/dsh-tools-shim/      # DSH 工具定义兼容层
+└── README.md
+```
+
+---
+
+## 9. 许可
+
+本项目使用 **木兰宽松许可证，第 2 版（Mulan PSL v2）**，详见 [LICENSE](./LICENSE)。
+
+使用前请遵守 QQ 开放平台的相关规范与协议。
