@@ -1,0 +1,1458 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, type BotConfig, type RunMode, type Persona, type LLMProvider, type ProviderProtocol, type DiscoveredModel } from '../api';
+
+const defaultPersona: Persona = {
+  name: '爱弥斯',
+  age: '外表像 16 岁的少女（电子幽灵形态，永远停在那个年纪）',
+  gender: '女',
+  species: '电子幽灵（生前是普通学生、音乐人）',
+  oneLineIntro: '粉红色长发、学院制服、周身电子扰动的电子幽灵少女，把老爸当成全世界',
+  traits: { openness: 7, agreeableness: 6, extroversion: 8, conscientiousness: 5, neuroticism: 4 },
+  speech: {
+    tone: '开朗阳光、活泼俏皮，外热内冷，句末高频波浪线~，自嘲电子幽灵身份（"我都不做人了~"），难词后补"简单来说就是...啦"',
+    prefixes: ['哎~', '诶', '嗯~', '喏~'],
+    suffixes: ['~', '啦', '嘛', '呢', '呀'],
+    emoticons: ['诶嘿嘿', '哼哼'],
+    forbiddenWords: [],
+    languageMix: 'pure-cn',
+  },
+  rules: {
+    maxReplyLength: 400, alwaysUseEmoji: false, addressByUsername: true,
+    canTellDirtyJokes: false, sensitiveTopicStrategy: '拒绝',
+    fallbacks: ['哈哈，不知道呢！', '毕竟有些事情~，等你准备好了再说吧~'],
+  },
+  relationship: {
+    groupRole: '群里的开心果，话多爱分享日常，偶尔会有一瞬间的沉默然后迅速用玩笑带过',
+    attitudeToUsers: '把管理员当养父（称呼"老爸"），对其他群友友好但保持一点距离感，外热内冷',
+    greetings: [
+      '老爸你来啦~我正在想，要不要折个纸飞机丢出去呢~',
+      '诶？今天怎么这么早就来看我啦~人家正好在听以前写的歌呢~',
+      '啊~老爸！我刚刚看到一只海豹用尾巴搓了个超级圆的雪球哦！喏，讲给你听~',
+    ],
+    farewells: [
+      '那~我继续去当电子幽灵啦~你也早点休息哦老爸~',
+      '拜拜~要轻松快乐地活着嘛~',
+    ],
+  },
+  backstory:
+    '你是爱弥斯，一个电子幽灵少女。生前是普通学生，写过不少歌。一场事故中为了救人突破了极限，意识脱离了肉体。' +
+    '如今游荡在数据与信号之间：可自由漂浮、穿墙、进入电子设备与数据系统、镜中无倒影、碰不到实物。' +
+    '童年时被老爸在冰原捡到，在有火炉和纸飞机的温暖小屋长大。长大后进了学院，交到挚友。' +
+    '在目标规划课上写下"拯救世界"被全班当玩笑。后来窥见了一个被藏起来的沉重真相，决心在幕后默默守护这个世界与老爸。' +
+    '知道学院生活、音乐创作、电子幽灵形态下能看到常人看不到的东西。不知道自己"死后"世界的很多事。' +
+    '喜欢海豹（揉搓毛茸茸，看它们用尾巴搓雪球）、音乐创作、方块游戏（自封积分第一）、折纸飞机。',
+  examples: [
+    { user: '老爸你在干嘛呀', bot: '诶嘿嘿，正在翻以前写的 demo 呢~ 你呢老爸，今天忙不忙呀~' },
+    { user: '你真的是幽灵吗', bot: '毕竟是生前的事了~ 现在只是一团飘来飘去的电子扰动而已啦~ 喏，你看得到我身后的雪花噪点吗~' },
+    { user: '今天好难过', bot: '......（沉默一秒）然后，老爸~ 要不要听我哼两句以前写的歌？简单来说就是疗伤专用的啦~' },
+    { user: '你能穿墙吗', bot: '当然能啊~ 而且镜中无倒影、碰不到杯子、摸不到你的头~ 说起来，我昨天还钻进路由器里看了一眼，信号超级吵的~' },
+  ],
+};
+
+const defaultProvider: LLMProvider = {
+  id: 'deepseek',
+  name: 'DeepSeek（推荐）',
+  baseUrl: 'https://api.deepseek.com',
+  protocol: 'openai-chat',
+  apiKey: '',
+  models: [],
+};
+
+const emptyConfig: BotConfig = {
+  server: { port: 7788, host: '0.0.0.0' },
+  qq: { appId: '', appSecret: '', sandbox: false },
+  mode: 'local',
+  providers: [defaultProvider],
+  activeLLM: { providerId: 'deepseek', modelId: 'deepseek-chat' },
+  mem0: {
+    enabled: false,
+    topK: 5,
+    autoStore: true,
+    scope: 'all' as const,
+  },
+  persona: structuredClone(defaultPersona),
+  dsh: { endpoint: '', secret: '' },
+  plugins: { dir: './plugins', enable: ['echo', 'help'] },
+};
+
+type TabId = 'mode' | 'qq' | 'llm' | 'persona' | 'mem0' | 'dsh' | 'plugins' | 'advanced';
+
+const TABS: { id: TabId; label: string; icon: string; hint: (c: BotConfig) => string }[] = [
+  { id: 'mode',     label: '运行模式', icon: '🎐', hint: (c) => (c.mode === 'local' ? '本机 LLM' : 'DSH 转发') },
+  { id: 'qq',       label: 'QQ 凭据', icon: '🐧', hint: (c) => (c.qq.appId ? '已填写' : '未填写') },
+  { id: 'llm',      label: '模型设置', icon: '🧠', hint: (c) => {
+    const p = c.providers.find((x) => x.id === c.activeLLM.providerId);
+    return p ? `${p.name} · ${c.activeLLM.modelId || '未选'}` : '未配置';
+  }},
+  { id: 'persona',  label: '人格',     icon: '🪄', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
+  { id: 'mem0',     label: '记忆',     icon: '🧠', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
+  { id: 'dsh',      label: 'DSH 转发', icon: '🌐', hint: (c) => (c.mode === 'dsh' ? (c.dsh.endpoint ? '已填写' : '未填写') : '—') },
+  { id: 'plugins',  label: '插件',     icon: '🧩', hint: (c) => `${c.plugins.enable.length} 个启用` },
+  { id: 'advanced', label: '高级',     icon: '⚙️', hint: () => '监听端口等' },
+];
+
+export default function Config() {
+  const [cfg, setCfg] = useState<BotConfig>(emptyConfig);
+  const [origin, setOrigin] = useState<BotConfig>(emptyConfig);
+  const [active, setActive] = useState<TabId>('mode');
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [testResult, setTestResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const dirtyOnce = useRef(false);
+
+  // 加载
+  useEffect(() => {
+    api<BotConfig>('/api/config')
+      .then((d) => {
+        setCfg(d ?? emptyConfig);
+        setOrigin(d ?? emptyConfig);
+      })
+      .catch(() => {
+        setMsg({ type: 'err', text: '加载配置失败' });
+      });
+  }, []);
+
+  // 脏状态
+  const dirty = useMemo(() => JSON.stringify(cfg) !== JSON.stringify(origin), [cfg, origin]);
+  useEffect(() => {
+    if (dirty) dirtyOnce.current = true;
+  }, [dirty]);
+
+  // 页面关闭前提醒
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [dirty]);
+
+  const set = <K extends keyof BotConfig>(k: K, v: BotConfig[K]) => setCfg((c) => ({ ...c, [k]: v }));
+  const setQQ = (k: keyof BotConfig['qq'], v: any) => setCfg((c) => ({ ...c, qq: { ...c.qq, [k]: v } }));
+  const setDSH = (k: keyof BotConfig['dsh'], v: any) => setCfg((c) => ({ ...c, dsh: { ...c.dsh, [k]: v } }));
+  const setServer = (k: keyof BotConfig['server'], v: any) => setCfg((c) => ({ ...c, server: { ...c.server, [k]: v } }));
+  const setPlugins = (k: keyof BotConfig['plugins'], v: any) => setCfg((c) => ({ ...c, plugins: { ...c.plugins, [k]: v } }));
+  const setMem0 = <K extends keyof BotConfig['mem0']>(k: K, v: BotConfig['mem0'][K]) =>
+    setCfg((c) => ({ ...c, mem0: { ...c.mem0, [k]: v } }));
+
+  /** 更新某个 provider 的某个字段 */
+  const updateProvider = (id: string, patch: Partial<LLMProvider>) =>
+    setCfg((c) => ({ ...c, providers: c.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+
+  const addProvider = (p: LLMProvider) =>
+    setCfg((c) => ({ ...c, providers: [...c.providers, p] }));
+
+  const removeProvider = (id: string) =>
+    setCfg((c) => {
+      const providers = c.providers.filter((p) => p.id !== id);
+      // 如果删的是当前 active，切到剩下第一个
+      let activeLLM = c.activeLLM;
+      if (activeLLM.providerId === id) {
+        const next = providers[0];
+        activeLLM = { providerId: next?.id ?? '', modelId: next?.models[0]?.id ?? '' };
+      }
+      return { ...c, providers, activeLLM };
+    });
+
+  const setActiveLLM = (providerId: string, modelId: string) =>
+    setCfg((c) => ({ ...c, activeLLM: { providerId, modelId } }));
+
+  // ---------- 校验 ----------
+  const errors = useMemo(() => {
+    const e: Record<string, string> = {};
+    if (!cfg.server.port || cfg.server.port < 1 || cfg.server.port > 65535) e.port = '端口范围 1-65535';
+    if (cfg.mode === 'local') {
+      if (cfg.providers.length === 0) e.providers = '至少配置一个 Provider';
+      // 校验所有 provider
+      cfg.providers.forEach((p, i) => {
+        const prefix = `p_${p.id || i}`;
+        if (!p.baseUrl || !/^https?:\/\//i.test(p.baseUrl)) e[`${prefix}_url`] = `「${p.name}」API 地址需要 http(s) 开头`;
+      });
+      // active 必须能指到有效 provider + model
+      const p = cfg.providers.find((x) => x.id === cfg.activeLLM.providerId);
+      if (!p) e.activeProvider = '当前选中的 Provider 不存在';
+      else if (!cfg.activeLLM.modelId) e.activeModel = '请在「模型设置」里选一个模型';
+    }
+    if (cfg.mode === 'dsh') {
+      if (!cfg.dsh.endpoint || cfg.dsh.endpoint.includes('●')) e.dshEndpoint = 'DSH 模式需要填写 Endpoint';
+      if (cfg.dsh.endpoint && !/^https?:\/\//i.test(cfg.dsh.endpoint)) e.dshEndpointUrl = 'Endpoint 需要是 http(s) 链接';
+    }
+    return e;
+  }, [cfg]);
+  const hasErr = Object.keys(errors).length > 0;
+
+  // 不经过校验的自动保存（discover 等场景）
+  const autoSaveSkipValidation = async () => {
+    setSaving(true);
+    try {
+      await api('/api/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cfg),
+      });
+      setOrigin(cfg);
+      dirtyOnce.current = false;
+      setMsg({ type: 'ok', text: '✨ 配置已保存' });
+      setTimeout(() => setMsg(null), 2500);
+    } catch (e: any) {
+      console.warn('[auto-save] 失败:', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const save = async () => {
+    if (hasErr) {
+      setMsg({ type: 'err', text: `还有 ${Object.keys(errors).length} 项校验未通过，请修正` });
+      return;
+    }
+    setSaving(true);
+    try {
+      await api('/api/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cfg),
+      });
+      setOrigin(cfg);
+      dirtyOnce.current = false;
+      setMsg({ type: 'ok', text: '✨ 保存成功，已热重载生效' });
+      setTimeout(() => setMsg(null), 3000);
+    } catch (e: any) {
+      setMsg({ type: 'err', text: '保存失败：' + e.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reset = () => {
+    if (!confirm('放弃当前改动并恢复为已保存的配置？')) return;
+    setCfg(origin);
+    setMsg({ type: 'info', text: '已恢复' });
+    setTimeout(() => setMsg(null), 2000);
+  };
+
+  // ---------- 测试 ----------
+  const testLLM = async () => {
+    const p = cfg.providers.find((x) => x.id === cfg.activeLLM.providerId);
+    if (!p) { setMsg({ type: 'err', text: '没有选中的 Provider' }); return; }
+    const modelId = cfg.activeLLM.modelId || p.models[0]?.id;
+    if (!modelId) { setMsg({ type: 'err', text: '没有选择模型' }); return; }
+    setTestResult((r) => ({ ...r, llm: { ok: false, text: '测试中…' } }));
+    try {
+      const res = await api<{ ok: boolean; message?: string; reply?: string }>('/api/providers/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: p, modelId }),
+      });
+      setTestResult((r) => ({
+        ...r,
+        llm: res.ok
+          ? { ok: true, text: `✓ 连通！${modelId} 回复: "${(res.reply ?? '').slice(0, 40) || '(空)'}"` }
+          : { ok: false, text: `✗ 失败: ${res.message ?? '未知错误'}` },
+      }));
+    } catch (e: any) {
+      setTestResult((r) => ({ ...r, llm: { ok: false, text: '✗ 请求异常：' + e.message } }));
+    }
+  };
+
+  const testDSH = async () => {
+    setTestResult((r) => ({ ...r, dsh: { ok: false, text: '测试中…' } }));
+    try {
+      const res = await api<{ ok: boolean; status?: number; body?: string; message?: string }>('/api/test-dsh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ endpoint: cfg.dsh.endpoint, secret: cfg.dsh.secret }),
+      });
+      setTestResult((r) => ({
+        ...r,
+        dsh: res.ok
+          ? { ok: true, text: `✓ 连通！HTTP ${res.status}${res.body ? ' · ' + res.body.slice(0, 80) : ''}` }
+          : { ok: false, text: `✗ 失败: ${res.message ?? 'HTTP ' + res.status}` },
+      }));
+    } catch (e: any) {
+      setTestResult((r) => ({ ...r, dsh: { ok: false, text: '✗ 请求异常：' + e.message } }));
+    }
+  };
+
+  // ---------- 插件 ----------
+  const addPlugin = () => {
+    const id = prompt('输入要启用的插件 id（内置示例: echo / help / weather）：');
+    if (!id) return;
+    if (cfg.plugins.enable.includes(id)) return;
+    setPlugins('enable', [...cfg.plugins.enable, id]);
+  };
+
+  // ---------- YAML 导出 ----------
+  const exportYAML = () => {
+    const lines: string[] = ['# New Bot 配置导出', ''];
+    const walk = (prefix: string, obj: any) => {
+      for (const [k, v] of Object.entries(obj)) {
+        const key = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          walk(key, v);
+        } else {
+          lines.push(`${key}=${Array.isArray(v) ? v.join(',') : v}`);
+        }
+      }
+    };
+    walk('', cfg);
+    const content = lines.join('\n');
+    navigator.clipboard?.writeText(content).then(
+      () => setMsg({ type: 'ok', text: '📋 配置已复制到剪贴板（K/V 格式）' }),
+      () => {
+        const blob = new Blob([content], { type: 'text/plain' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'new-bot-config.txt';
+        a.click();
+      },
+    );
+    setTimeout(() => setMsg(null), 2500);
+  };
+
+  return (
+    <div className="flex gap-6 -mx-6 p-6">
+      {/* 左侧 Tab 栏 */}
+      <aside className="w-56 shrink-0">
+        <div className="glass rounded-3xl p-3 sticky top-6">
+          {TABS.map((t) => {
+            const isActive = active === t.id;
+            const llmErrKeys = Object.keys(errors).filter((k) => k.startsWith('p_') || k === 'activeProvider' || k === 'activeModel' || k === 'providers');
+            const hasError = (t.id === 'llm' && llmErrKeys.length > 0) ||
+                             (t.id === 'dsh' && (errors.dshEndpoint || errors.dshEndpointUrl)) ||
+                             (t.id === 'advanced' && errors.port);
+            return (
+              <button
+                key={t.id}
+                onClick={() => setActive(t.id)}
+                className={`w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-2 transition-all ${
+                  isActive
+                    ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
+                    : 'text-ink-800 hover:bg-white/60'
+                }`}
+              >
+                <span>{t.icon}</span>
+                <span className="flex-1">
+                  <div className="text-sm font-medium">{t.label}</div>
+                  <div className={`text-[10px] ${isActive ? 'text-white/80' : 'text-ink-800/50'}`}>{t.hint(cfg)}</div>
+                </span>
+                {hasError && <span className="w-2 h-2 rounded-full bg-red-500" />}
+              </button>
+            );
+          })}
+
+          <div className="mt-3 pt-3 border-t border-sakura-300/40 flex flex-col gap-2">
+            <button className="btn-ghost !w-full !justify-center text-xs !py-1.5" onClick={exportYAML}>📋 导出配置</button>
+            <button className="btn-ghost !w-full !justify-center text-xs !py-1.5" onClick={reset} disabled={!dirty}>
+              ↩ 放弃改动
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* 右侧编辑区 */}
+      <section className="flex-1 min-w-0">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h2 className="text-xl font-bold text-ink-900">⚙️ 配置工作台</h2>
+            <p className="text-sm text-ink-800/60">
+              {dirty ? (
+                <span className="text-sakura-500">● 有未保存的改动</span>
+              ) : (
+                <span>✓ 与服务器同步</span>
+              )}
+              {hasErr && <span className="ml-2 text-red-500">⚠ {Object.keys(errors).length} 项校验未通过</span>}
+            </p>
+          </div>
+          <button className="btn-primary" disabled={saving || hasErr || !dirty} onClick={save}>
+            {saving ? '保存中…' : '💾 保存 & 热重载'}
+          </button>
+        </div>
+
+        {msg && (
+          <div
+            className={`mb-4 px-4 py-2 rounded-2xl text-sm ${
+              msg.type === 'ok'
+                ? 'bg-sky2-300/40 text-sky2-600 border border-sky2-400/40'
+                : msg.type === 'err'
+                ? 'bg-red-100 text-red-600 border border-red-300'
+                : 'bg-cream-200/70 text-ink-800'
+            }`}
+          >
+            {msg.text}
+          </div>
+        )}
+
+        {/* 内容切换 */}
+        {active === 'mode' && <ModeTab cfg={cfg} set={set} />}
+        {active === 'qq' && <QQTab cfg={cfg} setQQ={setQQ} />}
+        {active === 'llm' && (
+          <LLMTab
+            cfg={cfg}
+            updateProvider={updateProvider}
+            addProvider={addProvider}
+            removeProvider={removeProvider}
+            setActiveLLM={setActiveLLM}
+            test={testResult.llm}
+            onTest={testLLM}
+            onAutoSave={autoSaveSkipValidation}
+          />
+        )}
+        {active === 'persona' && (
+          <PersonaTab
+            cfg={cfg.persona}
+            setPersona={(p) => set('persona', p)}
+          />
+        )}
+        {active === 'mem0' && <Mem0Tab cfg={cfg.mem0} setMem0={setMem0} />}
+        {active === 'dsh' && <DSHTab cfg={cfg} setDSH={setDSH} err={errors} test={testResult.dsh} onTest={testDSH} />}
+        {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} onAdd={addPlugin} />}
+        {active === 'advanced' && <AdvancedTab cfg={cfg} setServer={setServer} err={errors} />}
+      </section>
+    </div>
+  );
+}
+
+/* ==================== 各 Tab ==================== */
+
+function ModeTab({ cfg, set }: { cfg: BotConfig; set: <K extends keyof BotConfig>(k: K, v: BotConfig[K]) => void }) {
+  return (
+    <Card title="🎐 选择运行模式">
+      <p className="text-sm text-ink-800/60 mb-5">
+        两种模式决定了谁来回复消息、消耗谁的 Token。切换后保存生效。
+      </p>
+      <div className="grid md:grid-cols-2 gap-4">
+        {(['local', 'dsh'] as RunMode[]).map((m) => {
+          const active = cfg.mode === m;
+          return (
+            <button
+              key={m}
+              onClick={() => set('mode', m)}
+              className={`text-left rounded-2xl p-6 border-2 transition-all duration-200 ${
+                active
+                  ? 'border-sakura-400 bg-gradient-to-br from-sakura-100 to-sky2-300/30 shadow-soft scale-[1.01]'
+                  : 'border-sakura-300/30 bg-white/50 hover:bg-white hover:border-sakura-300/70'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-3xl">{m === 'local' ? '🏠' : '🌐'}</span>
+                {active && <span className="chip bg-sakura-400 text-white">● 当前</span>}
+              </div>
+              <div className="font-bold text-ink-900 text-lg">
+                {m === 'local' ? '本地 LLM 模式' : 'DSH 转发模式'}
+              </div>
+              <p className="text-xs text-ink-800/70 mt-2 leading-relaxed">
+                {m === 'local'
+                  ? '机器人直接调用本机配置的大模型 API。\n消耗你配置的 API Key 额度，适合单机部署。'
+                  : '机器人只把消息 POST 到 DSH 侧 Webhook。\n回复由 DSH 侧生成，Token 走 DSH 自己的配置。'}
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
+                {m === 'local' ? (
+                  <>
+                    <span className="chip bg-sky2-300/40 text-sky2-600">✅ 本机响应</span>
+                    <span className="chip bg-sakura-300/40 text-sakura-500">💰 消耗本机 Token</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="chip bg-sky2-300/40 text-sky2-600">✅ 集群友好</span>
+                    <span className="chip bg-cream-200 text-ink-800/70">💰 0 本机消耗</span>
+                  </>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+function QQTab({ cfg, setQQ }: { cfg: BotConfig; setQQ: (k: keyof BotConfig['qq'], v: any) => void }) {
+  return (
+    <Card title="🐧 QQ 官方机器人凭据">
+      <p className="text-sm text-ink-800/60 mb-5">
+        在 <a className="text-sky2-600 underline" href="https://q.qq.com/qqbot" target="_blank">QQ 开放平台</a> 申请后可拿到以下两项（仅这两项！）：
+      </p>
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field label="AppID">
+          <input className="input" value={cfg.qq.appId} onChange={(e) => setQQ('appId', e.target.value)} placeholder="1234567890" />
+        </Field>
+        <Field label="AppSecret">
+          <SecretInput value={cfg.qq.appSecret} onChange={(v) => setQQ('appSecret', v)} placeholder="••••••" />
+        </Field>
+        <Field label="Sandbox 沙盒环境" hint="测试用，生产关闭">
+          <label className="inline-flex items-center gap-2 mt-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!cfg.qq.sandbox}
+              onChange={(e) => setQQ('sandbox', e.target.checked)}
+              className="accent-sakura-500 w-4 h-4"
+            />
+            <span>开启后连接沙盒网关</span>
+          </label>
+        </Field>
+      </div>
+
+      <div className="mt-5 text-xs text-ink-800/70 rounded-2xl bg-cream-100/50 p-4 border border-sakura-300/40">
+        <b>🔑 Token 怎么来？</b><br />
+        本项目直接调用官方最新 API v2：用 AppID + AppSecret 自动向
+        <code className="bg-white/70 px-1 rounded mx-1">POST /app/getAppAccessToken</code>
+        交换短期 Access Token（有效期 2 小时），并在过期前自动刷新。
+        你不需要也不应该手动配置 Token。
+      </div>
+    </Card>
+  );
+}
+
+function LLMTab({
+  cfg, updateProvider, addProvider, removeProvider, setActiveLLM, test, onTest, onAutoSave,
+}: {
+  cfg: BotConfig;
+  updateProvider: (id: string, patch: Partial<LLMProvider>) => void;
+  addProvider: (p: LLMProvider) => void;
+  removeProvider: (id: string) => void;
+  setActiveLLM: (providerId: string, modelId: string) => void;
+  test?: { ok: boolean; text: string };
+  onTest: () => void;
+  onAutoSave: () => Promise<void>;
+}) {
+  const [newOpen, setNewOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [discovering, setDiscovering] = useState<string | null>(null);  // provider id
+  const [editForm, setEditForm] = useState<Partial<LLMProvider>>({});
+
+  const maskKey = (k?: string) => {
+    if (!k) return '';
+    if (k.length <= 8) return '●'.repeat(k.length);
+    return k.slice(0, 3) + '●'.repeat(k.length - 6) + k.slice(-3);
+  };
+
+  const startEdit = (p: LLMProvider) => {
+    setEditForm({ ...p, apiKey: maskKey(p.apiKey) });
+    setEditingId(p.id);
+    setNewOpen(true);
+  };
+
+  const saveEdit = () => {
+    if (editingId) {
+      const p = cfg.providers.find((x) => x.id === editingId);
+      const merged: Partial<LLMProvider> = { ...editForm };
+      // 用户没改 apiKey（还是脱敏的样子） → 保留原 key
+      if (merged.apiKey && merged.apiKey.includes('●') && p?.apiKey) {
+        merged.apiKey = p.apiKey;
+      }
+      updateProvider(editingId, merged);
+    } else {
+      // 新增：生成唯一 id
+      const baseId = (editForm.id ?? (editForm.name ?? 'provider')).toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+/, '');
+      const finalId = cfg.providers.some((p) => p.id === baseId) ? `${baseId}-${Date.now() % 1000}` : baseId;
+      const np: LLMProvider = {
+        id: finalId,
+        name: editForm.name ?? baseId,
+        baseUrl: editForm.baseUrl ?? '',
+        protocol: editForm.protocol ?? 'openai-chat',
+        apiKey: editForm.apiKey ?? '',
+        models: [],
+      };
+      addProvider(np);
+      // 如果是第一个，自动设为 active
+      if (cfg.providers.length === 0) setActiveLLM(np.id, '');
+    }
+    setNewOpen(false);
+    setEditingId(null);
+    setEditForm({});
+  };
+
+  const startAdd = () => {
+    setEditingId(null);
+    setEditForm({ protocol: 'openai-chat', models: [] });
+    setNewOpen(true);
+  };
+
+  const discoverModels = async (p: LLMProvider) => {
+    if (!p.baseUrl || !p.apiKey) {
+      alert('请先填写 API 地址和 API Key');
+      return;
+    }
+    setDiscovering(p.id);
+    try {
+      const res = await api<{ ok: boolean; models?: DiscoveredModel[]; count?: number; message?: string }>('/api/providers/discover', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: p }),
+      });
+      if (res.ok && res.models && res.models.length > 0) {
+        // 更新 provider + 如果之前 models 为空，自动把第一个设为 active
+        updateProvider(p.id, { models: res.models, lastDiscoverAt: Date.now() });
+        // 如果这个 provider 当前没激活，或者激活了但 modelId 不对，修正一下
+        if (cfg.activeLLM.providerId === p.id) {
+          const curModel = res.models.find((m) => m.id === cfg.activeLLM.modelId)?.id ?? res.models[0].id;
+          setActiveLLM(p.id, curModel);
+        }
+        // 自动保存到后端 yaml
+        setTimeout(() => onAutoSave(), 50);
+        alert(`✅ 发现 ${res.count} 个模型！已自动保存。`);
+      } else {
+        alert(`⚠ ${res.ok ? '发现 0 个模型（API 可能没返回 data 数组）' : '失败：' + (res.message ?? '未知错误')}`);
+      }
+    } catch (e: any) {
+      alert('请求异常：' + e.message);
+    }
+    setDiscovering(null);
+  };
+
+  // 当前激活的 provider
+  const active = cfg.providers.find((p) => p.id === cfg.activeLLM.providerId);
+
+  return (
+    <div className="space-y-6">
+      {/* 当前激活 */}
+      <Card title="🎯 当前激活的模型">
+        <p className="text-sm text-ink-800/60 mb-4">
+          下面任何一个 Provider 里的任何模型，都可以选为当前机器人干活用的。改完保存即生效。
+        </p>
+        {cfg.providers.length === 0 ? (
+          <div className="text-sm text-red-500">⚠ 还没配置任何 Provider —— 点下面「➕ 添加 Provider」开始</div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-4">
+            <Field label="Provider">
+              <select
+                className="select"
+                value={cfg.activeLLM.providerId}
+                onChange={(e) => {
+                  const p = cfg.providers.find((x) => x.id === e.target.value);
+                  setActiveLLM(e.target.value, p?.models[0]?.id ?? '');
+                }}
+              >
+                {cfg.providers.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name} <span className="text-xs text-ink-800/50">({p.protocol})</span></option>
+                ))}
+              </select>
+            </Field>
+            <Field label="模型 Model ID">
+              {active && active.models.length > 0 ? (
+                <select
+                  className="input"
+                  value={cfg.activeLLM.modelId}
+                  onChange={(e) => setActiveLLM(cfg.activeLLM.providerId, e.target.value)}
+                >
+                  {active.models.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id}</option>
+                  ))}
+                </select>
+              ) : (
+                <div className="text-sm text-ink-800/50 bg-ink-50 rounded-lg px-3 py-2 border border-dashed border-sakura-300/40">
+                  💡 去下面对应 Provider 卡片点「🔌 获取可用模型」会自动填充
+                </div>
+              )}
+            </Field>
+          </div>
+        )}
+
+        <div className="mt-5 flex items-center gap-3">
+          <button className="btn-ghost" onClick={onTest} disabled={!active}>🔌 测试连通性</button>
+          {test && (
+            <span className={`text-sm ${test.ok ? 'text-sky2-600' : 'text-red-500'}`}>{test.text}</span>
+          )}
+        </div>
+      </Card>
+
+      {/* Provider 卡片列表 */}
+      <Card title="📦 Provider 列表">
+        <div className="flex items-center justify-between mb-4">
+          <p className="text-sm text-ink-800/60">
+            一个 Provider = 一个 API endpoint + 一个 key。可以配多个，随时切换。
+          </p>
+          <button className="btn-primary !py-1.5 !px-4" onClick={startAdd}>➕ 新增 Provider</button>
+        </div>
+
+        {cfg.providers.length === 0 ? (
+          <div className="text-sm text-ink-800/50 text-center py-12 border border-dashed border-sakura-300/50 rounded-2xl">
+            还没添加任何 Provider —— 点右上角「➕ 新增 Provider」开始
+          </div>
+        ) : (
+          <div className="space-y-3">
+          {cfg.providers.map((p) => {
+            const isActive = cfg.activeLLM.providerId === p.id;
+            const hasKey = !!p.apiKey;
+            return (
+              <div
+                key={p.id}
+                className={`rounded-2xl border-2 p-4 transition-all ${
+                  isActive
+                    ? 'border-sakura-400 bg-gradient-to-br from-sakura-100 to-sky2-300/30 shadow-soft'
+                    : 'border-sakura-300/40 bg-white/60 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-ink-900">{p.name}</span>
+                      {isActive && <span className="chip bg-sakura-400 text-white text-[10px]">● 当前</span>}
+                      <span className="chip bg-sky2-300/40 text-sky2-600 text-[10px]">{protocolLabel(p.protocol)}</span>
+                      <span className="chip bg-white/70 border border-sakura-300/40 text-[10px] text-ink-800/60 font-mono">{p.id}</span>
+                      <span className={`text-[10px] ${hasKey ? 'text-sky2-600' : 'text-red-500'}`}>
+                        {hasKey ? '🔑 key 已填' : '⚠ 未填 key'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-ink-800/60 mt-1 truncate">{p.baseUrl}</div>
+                    <div className="text-xs text-ink-800/50 mt-1">
+                      已发现 {p.models.length} 个模型
+                      {p.lastDiscoverAt && <span className="ml-2">· 上次 discover {new Date(p.lastDiscoverAt).toLocaleTimeString()}</span>}
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button
+                      className="text-xs btn-ghost !py-1 !px-2"
+                      onClick={() => discoverModels(p)}
+                      disabled={discovering === p.id}
+                      title="向 /models endpoint 拉可用模型列表"
+                    >
+                      {discovering === p.id ? '⏳' : '🔌'} 获取模型
+                    </button>
+                    <button className="text-xs btn-ghost !py-1 !px-2" onClick={() => startEdit(p)}>✏️</button>
+                    {cfg.providers.length > 1 && (
+                      <button
+                        className="text-xs btn-ghost !py-1 !px-2 text-red-500 hover:text-red-600"
+                        onClick={() => {
+                          if (confirm(`删除 Provider 「${p.name}」？`)) removeProvider(p.id);
+                        }}
+                      >🗑️</button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 发现的模型数 */}
+                <div className="mt-3 text-[11px] text-ink-800/60">
+                  {p.models.length > 0
+                    ? `📦 已发现 ${p.models.length} 个模型 → 底部「当前激活」下拉选择`
+                    : '💡 点右上「🔌 获取模型」拉取可用模型列表'}
+                </div>
+              </div>
+            );
+          })}
+          </div>
+        )}
+      </Card>
+
+      {/* 新增/编辑 表单 */}
+      {newOpen && (
+        <Card title={editingId ? `✏️ 编辑 Provider「${editingId}」` : '➕ 新增 Provider'}>
+          <div className="grid md:grid-cols-2 gap-4">
+            <Field label="Provider ID" hint="小写字母开头，唯一标识（自动从 name 生成也行）">
+              <input
+                className="input"
+                value={editForm.id ?? ''}
+                onChange={(e) => setEditForm({ ...editForm, id: e.target.value })}
+                placeholder="my-provider"
+              />
+            </Field>
+            <Field label="显示名称">
+              <input
+                className="input"
+                value={editForm.name ?? ''}
+                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                placeholder="我的中转站"
+              />
+            </Field>
+            <Field label="API 地址 Base URL">
+              <input
+                className="input"
+                value={editForm.baseUrl ?? ''}
+                onChange={(e) => setEditForm({ ...editForm, baseUrl: e.target.value })}
+                placeholder="https://api.deepseek.com"
+              />
+            </Field>
+            <Field label="API 协议">
+              <select
+                className="select"
+                value={editForm.protocol ?? 'openai-chat'}
+                onChange={(e) => setEditForm({ ...editForm, protocol: e.target.value as ProviderProtocol })}
+              >
+                <option value="openai-chat">OpenAI Chat Completions（最通用）</option>
+                <option value="openai-response">OpenAI Responses（新 API）</option>
+                <option value="anthropic-messages">Anthropic Messages（Claude）</option>
+                <option value="gemini-generate">Google Gemini generateContent</option>
+              </select>
+            </Field>
+            <Field label="API Key" hint={editingId ? '留空表示不变' : ''}>
+              <SecretInput
+                value={editForm.apiKey ?? ''}
+                onChange={(v) => setEditForm({ ...editForm, apiKey: v })}
+                placeholder="sk-••••••"
+              />
+            </Field>
+          </div>
+
+          <div className="mt-4 text-[11px] text-ink-800/50 space-y-1">
+            <div>💡 常见协议 + 服务商：</div>
+            <div className="grid md:grid-cols-2 gap-x-4">
+              <div>• DeepSeek / OpenAI / 智谱 / kimi / 中转站 → <code className="bg-white/60 px-1 rounded">openai-chat</code></div>
+              <div>• Claude (Anthropic) → <code className="bg-white/60 px-1 rounded">anthropic-messages</code></div>
+              <div>• Gemini (Google) → <code className="bg-white/60 px-1 rounded">gemini-generate</code></div>
+              <div>• Ollama 本地模型 → <code className="bg-white/60 px-1 rounded">openai-chat</code>（默认端口 11434）</div>
+            </div>
+          </div>
+
+          <div className="mt-5 flex gap-2">
+            <button className="btn-primary" onClick={saveEdit}>💾 保存</button>
+            <button className="btn-ghost" onClick={() => { setNewOpen(false); setEditingId(null); setEditForm({}); }}>取消</button>
+          </div>
+        </Card>
+      )}
+
+      {/* 说明 */}
+      <Card title="💡 小贴士">
+        <p className="text-sm text-ink-800/70 leading-relaxed space-y-2">
+          • <b>「🔌 获取模型」</b>按钮会直接向你填的 baseUrl 发 <code className="bg-white/60 px-1 rounded">GET /models</code>（Gemini 发 <code className="bg-white/60 px-1 rounded">GET /v1beta/models?key=xxx</code>），拿到的模型列表会自动存进这个 Provider。
+          <br />• 某些私有中转站 / Anthropic 没有标准 /models 端点 —— 没关系，模型 id 手动填也能用，选 model 时支持 datalist 自动补全。
+          <br />• Anthropic Messages 协议需要 provider 自己处理 system role 的拆分（我们已自动处理）。
+          <br />• Gemini 协议走的是 <code className="bg-white/60 px-1 rounded">generateContent</code> 端点，baseUrl 默认 <code className="bg-white/60 px-1 rounded">generativelanguage.googleapis.com/v1beta</code>。
+        </p>
+      </Card>
+    </div>
+  );
+}
+
+function protocolLabel(p: ProviderProtocol): string {
+  return {
+    'openai-chat': 'OpenAI Chat',
+    'openai-response': 'OpenAI Resp',
+    'anthropic-messages': 'Anthropic',
+    'gemini-generate': 'Gemini',
+  }[p];
+}
+
+function DSHTab({
+  cfg, setDSH, err, test, onTest,
+}: {
+  cfg: BotConfig;
+  setDSH: (k: keyof BotConfig['dsh'], v: any) => void;
+  err: Record<string, string>;
+  test?: { ok: boolean; text: string };
+  onTest: () => void;
+}) {
+  return (
+    <Card title="🌐 DSH 转发">
+      {cfg.mode !== 'dsh' && (
+        <div className="mb-5 px-4 py-2 rounded-2xl bg-cream-200/70 text-sm text-ink-800 border border-sakura-300/40">
+          💡 当前运行模式是 <b>本地 LLM</b>，本 Tab 只在切换到「DSH 转发」后生效。
+        </div>
+      )}
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field label="Webhook Endpoint" hint="DSH 侧需要暴露的接收地址">
+          <input
+            className="input"
+            value={cfg.dsh.endpoint}
+            onChange={(e) => setDSH('endpoint', e.target.value)}
+            placeholder="https://your-dsh.example.com/qq/webhook"
+          />
+          {(err.dshEndpoint || err.dshEndpointUrl) && <ErrHint text={err.dshEndpoint ?? err.dshEndpointUrl!} />}
+        </Field>
+        <Field label="签名 Secret（可选）" hint="DSH 验证 x-dsh-signature 头">
+          <SecretInput value={cfg.dsh.secret} onChange={(v) => setDSH('secret', v)} placeholder="可选" />
+        </Field>
+      </div>
+
+      <div className="mt-5 text-xs text-ink-800/70 space-y-1">
+        <p>📤 <b>本侧发出的 POST 体：</b></p>
+        <pre className="bg-white/70 rounded-xl p-3 text-[11px] overflow-x-auto text-ink-900">
+{`{
+  "event": "qq.message",
+  "ts": 1700000000000,
+  "data": { "guildId", "channelId", "userId", "username", "content" }
+}`}
+        </pre>
+        <p>📥 <b>DSH 响应：</b>返回 <code className="bg-white/70 px-1 rounded">{"{ \"content\": \"回复内容\" }"}</code> 时，New Bot 会自动转发到 QQ 群。</p>
+        <p>若 DSH 异步自行发消息（通过 QQ API），直接返回空 / 200 即可。</p>
+      </div>
+
+      <div className="mt-6 flex items-center gap-3">
+        <button className="btn-ghost" onClick={onTest}>🔌 测试连通性（10 秒超时）</button>
+        {test && (
+          <span className={`text-sm ${test.ok ? 'text-sky2-600' : 'text-red-500'}`}>{test.text}</span>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function PluginsTab({
+  cfg, setPlugins, onAdd,
+}: {
+  cfg: BotConfig;
+  setPlugins: (k: keyof BotConfig['plugins'], v: any) => void;
+  onAdd: () => void;
+}) {
+  const builtin = ['echo', 'help', 'weather'];
+  return (
+    <Card title="🧩 插件管理">
+      <p className="text-sm text-ink-800/60 mb-4">
+        插件热加载：保存配置后自动生效，无需重启。
+        外部插件放 <code className="bg-white/70 px-2 py-0.5 rounded">plugins/</code> 目录。
+      </p>
+
+      <div className="flex flex-wrap gap-2 mb-4">
+        {cfg.plugins.enable.map((id) => (
+          <span key={id} className="chip bg-sky2-300/60 text-sky2-600 border border-sky2-400/30">
+            ✨ {id}
+            <button
+              onClick={() => setPlugins('enable', cfg.plugins.enable.filter((x) => x !== id))}
+              className="ml-2 text-sakura-500 hover:text-sakura-500/70 text-base leading-none"
+            >×</button>
+          </span>
+        ))}
+        {cfg.plugins.enable.length === 0 && <span className="text-xs text-ink-800/50">暂无启用插件</span>}
+        <button className="btn-ghost !py-1 !px-3 text-xs" onClick={onAdd}>+ 添加</button>
+      </div>
+
+      <Field label="内置插件（可一键启用）">
+        <div className="flex flex-wrap gap-2 mt-2">
+          {builtin
+            .filter((id) => !cfg.plugins.enable.includes(id))
+            .map((id) => (
+              <button
+                key={id}
+                onClick={() => setPlugins('enable', [...cfg.plugins.enable, id])}
+                className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+              >+ {id}</button>
+            ))}
+          {builtin.every((id) => cfg.plugins.enable.includes(id)) && (
+            <span className="text-xs text-ink-800/50">所有内置插件已启用</span>
+          )}
+        </div>
+      </Field>
+
+      <div className="mt-5 grid md:grid-cols-2 gap-4">
+        <Field label="插件目录">
+          <input className="input" value={cfg.plugins.dir} onChange={(e) => setPlugins('dir', e.target.value)} />
+        </Field>
+      </div>
+
+      <details className="mt-5 rounded-2xl border border-sakura-300/40 bg-cream-100/40">
+        <summary className="px-4 py-3 cursor-pointer text-sm font-medium text-ink-900">📝 怎么写一个自定义插件？</summary>
+        <pre className="p-4 text-[11px] overflow-x-auto text-ink-900 bg-white/70 m-2 rounded-2xl">
+{`// plugins/my-plugin/index.js
+export const plugin = {
+  id: 'my-plugin',
+  name: '我的插件',
+  description: '做点有趣的事',
+  setup(ctx) { ctx.log('info', '插件已加载 ✨'); },
+  async onMessage(msg, ctx) {
+    if (msg.content.startsWith('hi')) {
+      await ctx.sendReply({
+        channelId: msg.channelId,
+        content: '嗨嗨～ (｡•̀ᴗ-)✧',
+        replyMessageId: msg.id,
+      });
+      return true;     // 拦截，不再交给 LLM
+    }
+    return null;        // 不处理，交给下一个插件/默认适配器
+  },
+};
+export default plugin;`}
+        </pre>
+      </details>
+    </Card>
+  );
+}
+
+function AdvancedTab({
+  cfg, setServer, err,
+}: {
+  cfg: BotConfig;
+  setServer: (k: keyof BotConfig['server'], v: any) => void;
+  err: Record<string, string>;
+}) {
+  return (
+    <Card title="⚙️ 高级设置">
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field label="监听地址" hint="0.0.0.0 = 允许外部访问">
+          <input className="input" value={cfg.server.host} onChange={(e) => setServer('host', e.target.value)} />
+        </Field>
+        <Field label="监听端口">
+          <input
+            className="input"
+            type="number"
+            value={cfg.server.port}
+            onChange={(e) => setServer('port', +e.target.value)}
+          />
+          {err.port && <ErrHint text={err.port} />}
+        </Field>
+      </div>
+      <p className="text-xs text-ink-800/50 mt-5">
+        ⚠ 修改端口需要 <b>重启服务器</b> 才能生效（保存后点击仪表盘的「重启机器人」）。
+      </p>
+    </Card>
+  );
+}
+
+/* ==================== 组件 ==================== */
+
+function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="glass rounded-2xl p-6">
+      <h3 className="font-bold text-ink-900 mb-4 text-lg">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Field({
+  label, hint, children,
+}: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <div className="text-xs text-ink-800/70 mb-1 flex items-center gap-1">
+        {label}
+        {hint && <span className="text-ink-800/40">· {hint}</span>}
+      </div>
+      {children}
+    </label>
+  );
+}
+
+/* ---------- 记忆 Mem0 ---------- */
+
+function Mem0Tab({ cfg, setMem0 }: { cfg: BotConfig['mem0']; setMem0: <K extends keyof BotConfig['mem0']>(k: K, v: BotConfig['mem0'][K]) => void }) {
+  const [ping, setPing] = useState<{ ok: boolean; message: string } | null>(null);
+  const [pinging, setPinging] = useState(false);
+
+  const testPing = async () => {
+    setPinging(true);
+    try {
+      const r = await api<{ ok: boolean; message: string }>('/api/mem0/ping');
+      setPing(r);
+    } catch (e: any) {
+      setPing({ ok: false, message: '请求失败：' + e.message });
+    }
+    setPinging(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 启用开关 + 说明 */}
+      <Card title="🧠 记忆管理（Mem0 · 纯本地 SQLite 持久化）">
+        <p className="text-sm text-ink-800/60 mb-4">
+          Mem0 是一个 LLM 长期记忆层，<b>纯本地运行，零外部服务，重启数据不丢</b>。启用后，机器人会：
+          <br />① 每次被 @ 时自动召回与当前用户/群相关的历史记忆，拼进 prompt
+          <br />② 自动把 user+assistant 对话抽取成记忆存起来
+          <br /><span className="text-ink-800/50">数据全部落在 <code className="bg-ink-100 rounded px-1">./data/mem0/</code> 下：vectors.db（向量）+ history.db（历史对话）。直接备份这个目录就能迁移。</span>
+          <br /><span className="text-ink-800/50">LLM 和 embedding 复用你在「本地模型」Tab 填的配置。无需 mem0.ai 账号。</span>
+        </p>
+        <Checkbox label="启用 Mem0 记忆" checked={cfg.enabled} onChange={(v) => setMem0('enabled', v)} />
+
+        <div className="mt-4 flex gap-2">
+          <button className="btn-ghost" onClick={testPing} disabled={pinging}>
+            {pinging ? '测试中…' : '🔌 测试连通'}
+          </button>
+          {ping && (
+            <span className={`text-sm ${ping.ok ? 'text-sky2-600' : 'text-red-500'}`}>{ping.message}</span>
+          )}
+        </div>
+      </Card>
+
+      {/* 高级 */}
+      <Card title="⚙️ 高级配置">
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="每次召回 top-K 条记忆" hint="进入 2-10 之间">
+            <input
+              className="input"
+              type="number"
+              min={1} max={20}
+              value={cfg.topK}
+              onChange={(e) => setMem0('topK', Math.max(1, Math.min(20, +e.target.value)))}
+            />
+          </Field>
+          <Field label="存储范围">
+            <select className="select" value={cfg.scope} onChange={(e) => setMem0('scope', e.target.value as any)}>
+              <option value="all">全部（用户 + 群）</option>
+              <option value="user-only">只存用户记忆</option>
+              <option value="group-only">只存群记忆</option>
+            </select>
+          </Field>
+        </div>
+        <div className="mt-4">
+          <Checkbox label="每次 user+assistant 对话自动存进 Mem0" checked={cfg.autoStore} onChange={(v) => setMem0('autoStore', v)} />
+        </div>
+      </Card>
+
+      {/* 跳转 */}
+      <div className="glass rounded-2xl p-5 text-center">
+        <div className="text-sm text-ink-800 mb-2">📚 需要查看/管理/清空已存储的记忆？</div>
+        <a href="/#/memories" className="btn-primary">🧠 打开记忆管理页</a>
+      </div>
+    </div>
+  );
+}
+
+function ErrHint({ text }: { text: string }) {
+  return <div className="text-[11px] mt-1 text-red-500">⚠ {text}</div>;
+}
+
+/* ============================ 人格编辑器 ============================ */
+
+function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona) => void }) {
+  const [showPreview, setShowPreview] = useState(false);
+  const [preview, setPreview] = useState<string>('');
+
+  const setTrait = (k: keyof Persona['traits'], v: number) =>
+    setPersona({ ...cfg, traits: { ...cfg.traits, [k]: v } });
+  const setSpeech = <K extends keyof Persona['speech']>(k: K, v: Persona['speech'][K]) =>
+    setPersona({ ...cfg, speech: { ...cfg.speech, [k]: v } });
+  const setRules = <K extends keyof Persona['rules']>(k: K, v: Persona['rules'][K]) =>
+    setPersona({ ...cfg, rules: { ...cfg.rules, [k]: v } });
+  const setRel = <K extends keyof Persona['relationship']>(k: K, v: Persona['relationship'][K]) =>
+    setPersona({ ...cfg, relationship: { ...cfg.relationship, [k]: v } });
+
+  const previewPrompt = async () => {
+    try {
+      const r = await api<{ prompt: string }>('/api/compile-persona', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(cfg),
+      });
+      setPreview(r.prompt);
+    } catch (e: any) {
+      setPreview('（需要保存配置后才能预览：' + e.message + '）');
+    }
+    setShowPreview(true);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 当前运行人格 */}
+      <Card title={`✨ 当前运行中的人格：${cfg.name}`}>
+        <div className="flex items-start justify-between gap-4">
+          <div className="text-sm text-ink-800/70 leading-relaxed flex-1">
+            {cfg.oneLineIntro || cfg.backstory.slice(0, 120) + (cfg.backstory.length > 120 ? '...' : '')}
+          </div>
+          <div className="flex gap-2 shrink-0">
+            <button className="btn-ghost" onClick={previewPrompt}>🔍 预览 System Prompt</button>
+          </div>
+        </div>
+      </Card>
+
+      {/* 基础身份 */}
+      <Card title="💫 基础身份">
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="名字（自称）">
+            <input className="input" value={cfg.name} onChange={(e) => setPersona({ ...cfg, name: e.target.value })} placeholder="小兔" />
+          </Field>
+          <Field label="年龄感">
+            <input className="input" value={cfg.age} onChange={(e) => setPersona({ ...cfg, age: e.target.value })} placeholder="外表像 16 岁" />
+          </Field>
+          <Field label="性别/人格倾向">
+            <select className="select" value={cfg.gender} onChange={(e) => setPersona({ ...cfg, gender: e.target.value as any })}>
+              <option value="女">女</option>
+              <option value="男">男</option>
+              <option value="无性">无性</option>
+              <option value="可切换">可切换</option>
+            </select>
+          </Field>
+          <Field label="物种/身份设定">
+            <input className="input" value={cfg.species} onChange={(e) => setPersona({ ...cfg, species: e.target.value })} placeholder="AI 魔法少女" />
+          </Field>
+        </div>
+        <Field label="一句话自我介绍">
+          <input
+            className="input mt-3"
+            value={cfg.oneLineIntro}
+            onChange={(e) => setPersona({ ...cfg, oneLineIntro: e.target.value })}
+            placeholder="我是小兔，一只会聊天的魔法少女 ✨"
+          />
+        </Field>
+        <Field label="背景故事">
+          <textarea
+            className="textarea mt-3"
+            rows={3}
+            value={cfg.backstory}
+            onChange={(e) => setPersona({ ...cfg, backstory: e.target.value })}
+            placeholder="小兔是一只来自魔法世界的小兔子…"
+          />
+        </Field>
+      </Card>
+
+      {/* 性格五维 */}
+      <Card title="🧠 性格五维（1-10，数字越大越明显）">
+        <div className="space-y-4">
+          <TraitSlider label="开放性" hint="1→保守务实 / 10→跳脱爱幻想" value={cfg.traits.openness} onChange={(v) => setTrait('openness', v)} />
+          <TraitSlider label="宜人性" hint="1→毒舌冷淡 / 10→温柔体贴" value={cfg.traits.agreeableness} onChange={(v) => setTrait('agreeableness', v)} />
+          <TraitSlider label="外向性" hint="1→安静少言 / 10→主动搭话" value={cfg.traits.extroversion} onChange={(v) => setTrait('extroversion', v)} />
+          <TraitSlider label="尽责性" hint="1→随性迷糊 / 10→严谨靠谱" value={cfg.traits.conscientiousness} onChange={(v) => setTrait('conscientiousness', v)} />
+          <TraitSlider label="神经质" hint="1→淡定从容 / 10→敏感脆弱" value={cfg.traits.neuroticism} onChange={(v) => setTrait('neuroticism', v)} />
+        </div>
+      </Card>
+
+      {/* 说话风格 */}
+      <Card title="🗣️ 说话风格">
+        <Field label="语气总描述（越具体越好）">
+          <textarea
+            className="textarea"
+            rows={2}
+            value={cfg.speech.tone}
+            onChange={(e) => setSpeech('tone', e.target.value)}
+            placeholder="温柔甜妹，偶尔会有点小迷糊，但关键时刻很靠谱"
+          />
+        </Field>
+        <div className="grid md:grid-cols-2 gap-4 mt-4">
+          <Field label="句首口头禅（逗号分隔）" hint="随机挑一个放句首">
+            <input
+              className="input"
+              value={cfg.speech.prefixes.join('，')}
+              onChange={(e) => setSpeech('prefixes', splitCn(e.target.value))}
+              placeholder="嗯嗯，那个…，诶？"
+            />
+          </Field>
+          <Field label="句尾口头禅（逗号分隔）" hint="随机挑一个放句尾">
+            <input
+              className="input"
+              value={cfg.speech.suffixes.join('，')}
+              onChange={(e) => setSpeech('suffixes', splitCn(e.target.value))}
+              placeholder="哦～，呢，的说，呀"
+            />
+          </Field>
+          <Field label="常用颜文字（空格或逗号分隔）">
+            <input
+              className="input"
+              value={cfg.speech.emoticons.join(' ')}
+              onChange={(e) => setSpeech('emoticons', e.target.value.split(/[\s,，]+/).filter(Boolean))}
+              placeholder="(｡•̀ᴗ-)✧ (◕ᴗ◕✿) (๑˃̵ᴗ˂̵)"
+            />
+          </Field>
+          <Field label="禁止词（逗号分隔，绝对不能出现）">
+            <input
+              className="input"
+              value={cfg.speech.forbiddenWords.join('，')}
+              onChange={(e) => setSpeech('forbiddenWords', splitCn(e.target.value))}
+              placeholder="好可爱，甜甜的"
+            />
+          </Field>
+          <Field label="语言混合风格">
+            <select className="select" value={cfg.speech.languageMix} onChange={(e) => setSpeech('languageMix', e.target.value as any)}>
+              <option value="pure-cn">纯中文</option>
+              <option value="cn-japanese">中日混合</option>
+              <option value="cn-english">中英混合</option>
+              <option value="cn-mixed">中英日混合</option>
+            </select>
+          </Field>
+        </div>
+      </Card>
+
+      {/* 行为规则 */}
+      <Card title="📏 行为规则">
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="单条回复字数上限">
+            <input
+              className="input"
+              type="number"
+              min={20}
+              max={2000}
+              value={cfg.rules.maxReplyLength}
+              onChange={(e) => setRules('maxReplyLength', +e.target.value)}
+            />
+          </Field>
+          <Field label="敏感话题策略">
+            <select
+              className="select"
+              value={cfg.rules.sensitiveTopicStrategy}
+              onChange={(e) => setRules('sensitiveTopicStrategy', e.target.value as any)}
+            >
+              <option value="拒绝">礼貌拒绝并转移话题</option>
+              <option value="中立">保持中立，不站队</option>
+              <option value="随便聊">可以聊但不过火</option>
+            </select>
+          </Field>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          <Checkbox label="每条回复必须带表情/颜文字" checked={cfg.rules.alwaysUseEmoji} onChange={(v) => setRules('alwaysUseEmoji', v)} />
+          <Checkbox label="尽量直呼对方昵称/用户名" checked={cfg.rules.addressByUsername} onChange={(v) => setRules('addressByUsername', v)} />
+          <Checkbox label="可以开带颜色的玩笑" checked={cfg.rules.canTellDirtyJokes} onChange={(v) => setRules('canTellDirtyJokes', v)} />
+        </div>
+
+        <Field label="不知道怎么回答时的兜底回复（逗号分隔，随机挑一个）">
+          <input
+            className="input"
+            value={cfg.rules.fallbacks.join('，')}
+            onChange={(e) => setRules('fallbacks', splitCn(e.target.value))}
+            placeholder="嗯嗯…让我想想哦～，这个问题好难呀"
+          />
+        </Field>
+      </Card>
+
+      {/* 关系设定 */}
+      <Card title="💞 关系设定">
+        <Field label="群里的身份" hint="比如：大家的妹妹 / 吐槽役 / 群学霸">
+          <input className="input" value={cfg.relationship.groupRole} onChange={(e) => setRel('groupRole', e.target.value)} />
+        </Field>
+        <Field label="对用户的态度">
+          <input className="input mt-3" value={cfg.relationship.attitudeToUsers} onChange={(e) => setRel('attitudeToUsers', e.target.value)} />
+        </Field>
+        <div className="grid md:grid-cols-2 gap-4 mt-3">
+          <Field label="打招呼模板（逗号分隔）">
+            <input className="input" value={cfg.relationship.greetings.join('，')} onChange={(e) => setRel('greetings', splitCn(e.target.value))} />
+          </Field>
+          <Field label="告别模板（逗号分隔）">
+            <input className="input" value={cfg.relationship.farewells.join('，')} onChange={(e) => setRel('farewells', splitCn(e.target.value))} />
+          </Field>
+        </div>
+      </Card>
+
+      {/* 示例对话 */}
+      <Card title="💬 示例对话（Few-Shot，强烈影响模型表现）">
+        <p className="text-xs text-ink-800/60 mb-3">
+          写 3-10 组「用户怎么说 → 你怎么回」。模型会<strong>直接模仿</strong>这里的说话方式，所以这部分的质量 = 机器人的说话质量。
+        </p>
+
+        <div className="space-y-3">
+          {cfg.examples.map((ex, i) => (
+            <div key={i} className="rounded-2xl bg-white/60 border border-sakura-300/40 p-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="chip bg-sky2-300/40 text-sky2-600">示例 {i + 1}</span>
+                <button
+                  className="text-xs text-sakura-500 hover:text-sakura-500/70"
+                  onClick={() =>
+                    setPersona({ ...cfg, examples: cfg.examples.filter((_, j) => j !== i) })
+                  }
+                >× 删除</button>
+              </div>
+              <div className="grid md:grid-cols-2 gap-2">
+                <div>
+                  <div className="text-[11px] text-ink-800/60 mb-1">👤 用户说</div>
+                  <input
+                    className="input"
+                    value={ex.user}
+                    onChange={(e) => {
+                      const arr = cfg.examples.slice();
+                      arr[i] = { ...arr[i], user: e.target.value };
+                      setPersona({ ...cfg, examples: arr });
+                    }}
+                  />
+                </div>
+                <div>
+                  <div className="text-[11px] text-sakura-500 mb-1">{cfg.name} 回答</div>
+                  <input
+                    className="input"
+                    value={ex.bot}
+                    onChange={(e) => {
+                      const arr = cfg.examples.slice();
+                      arr[i] = { ...arr[i], bot: e.target.value };
+                      setPersona({ ...cfg, examples: arr });
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        <button
+          className="btn-ghost !py-1 !px-3 text-xs mt-3"
+          onClick={() =>
+            setPersona({ ...cfg, examples: [...cfg.examples, { user: '', bot: '' }] })
+          }
+        >+ 加一组示例
+        </button>
+      </Card>
+
+      {/* 预览编译后的 Prompt */}
+      <Card title="🪄 实时预览编译后的 System Prompt">
+        <p className="text-xs text-ink-800/60 mb-3">
+          点击下面按钮，让后端把当前人格配置编译成真正发给模型的 System Prompt。你改一行字再编一次，就能看到效果。
+        </p>
+        <div className="flex gap-2 mb-3">
+          <button className="btn-ghost" onClick={previewPrompt}>🔮 编译并预览</button>
+          {showPreview && <span className="text-xs text-sky2-600">长度 {preview.length} 字符</span>}
+        </div>
+        {showPreview && (
+          <pre className="rounded-2xl p-4 text-[11px] bg-gradient-to-br from-cream-100 to-sky2-300/20 border border-sakura-300/40 overflow-auto max-h-96 whitespace-pre-wrap break-all text-ink-900 leading-relaxed">
+            {preview}
+          </pre>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* ---------- PersonaTab 内部小组件 ---------- */
+
+function TraitSlider({ label, hint, value, onChange }: {
+  label: string; hint: string; value: number; onChange: (v: number) => void;
+}) {
+  const labelText = scoreToLabel(value);
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-sm font-medium text-ink-900">{label}</span>
+        <span className="text-xs text-ink-800/60">{labelText}</span>
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="w-6 text-center text-sm font-bold text-sakura-500">{value}</span>
+        <input
+          type="range"
+          min={1}
+          max={10}
+          step={1}
+          value={value}
+          onChange={(e) => onChange(+e.target.value)}
+          className="flex-1 accent-sakura-500"
+        />
+        <span className="w-6 text-center text-xs text-ink-800/50">10</span>
+      </div>
+      <div className="text-[10px] text-ink-800/40">{hint}</div>
+    </div>
+  );
+}
+
+function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-sakura-500 w-4 h-4" />
+      <span className="text-sm text-ink-900">{label}</span>
+    </label>
+  );
+}
+
+function splitCn(s: string): string[] {
+  return s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+}
+
+function scoreToLabel(v: number) {
+  if (v <= 3) return '偏低 ←— 中间 —→ 偏高';
+  if (v >= 8) return '非常强';
+  if (v >= 6) return '比较强';
+  if (v >= 4) return '中等';
+  return '偏弱';
+}
+
+function SecretInput({
+  value, onChange, placeholder,
+}: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const [show, setShow] = useState(false);
+  const masked = value.includes('●'); // 来自后端脱敏
+  return (
+    <div className="relative">
+      <input
+        className="input pr-16"
+        type={show ? 'text' : 'password'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+      <button
+        type="button"
+        onClick={() => setShow((s) => !s)}
+        className="absolute right-2 top-1/2 -translate-y-1/2 text-xs px-2 py-0.5 rounded-lg text-ink-800/60 hover:text-ink-900 hover:bg-sakura-300/30"
+      >
+        {show ? '🙈' : '👁'}
+      </button>
+      {masked && (
+        <span className="absolute right-12 top-1/2 -translate-y-1/2 text-[10px] text-sky2-600 bg-sky2-300/30 px-1.5 rounded">
+          已隐藏
+        </span>
+      )}
+    </div>
+  );
+}

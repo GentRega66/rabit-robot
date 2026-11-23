@@ -1,0 +1,179 @@
+/**
+ * Mem0 本地记忆引擎 —— 纯本地 SQLite 文件持久化，零外部服务
+ *
+ * 用 mem0ai OSS SDK（import { Memory } from 'mem0ai/oss'）：
+ *   - vectorStore: 'memory' → 实际是 SQLite（better-sqlite3）写文件 vectors.db，重启不丢
+ *   - historyStore: 'sqlite' → 历史对话写 history.db，重启不丢
+ *   - 数据都在 ./data/mem0/ 下，直接备份/迁移这个目录就行
+ *   - LLM / embedder 复用 config.llm（apiKey + baseUrl + model）
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { Memory } from 'mem0ai/oss';
+import type { BotConfig } from './types.js';
+import { logger } from './logger.js';
+import { getActiveProvider } from './config.js';
+
+export interface Mem0Memory {
+  id: string;
+  memory: string;
+  user_id: string | null;
+  agent_id: string | null;
+  categories?: string[];
+  score?: number;
+  created_at?: string;
+}
+
+export class Mem0Client {
+  private memory: InstanceType<typeof Memory> | null = null;
+  private dataDir: string;
+
+  constructor(private config: BotConfig) {
+    this.dataDir = path.resolve('data', 'mem0');
+    try { fs.mkdirSync(this.dataDir, { recursive: true }); } catch { /* sandbox */ }
+  }
+
+  private ensureInit() {
+    if (this.memory) return this.memory;
+    const provider = getActiveProvider(this.config);
+    if (!provider) throw new Error('没有配置 LLM provider');
+
+    // embedder 维度按 provider 选
+    // deepseek-embedding-v1=1024, text-embedding-3-small=1536
+    const embedderModel = provider.baseUrl.includes('deepseek')
+      ? 'deepseek-embedding-v1'
+      : 'text-embedding-3-small';
+    const embedderDim = embedderModel.includes('deepseek') ? 1024 : 1536;
+
+    this.memory = new (Memory as any)({
+      llm: {
+        provider: 'openai',
+        config: { apiKey: provider.apiKey, baseURL: provider.baseUrl, model: this.config.activeLLM.modelId },
+      },
+      embedder: {
+        provider: 'openai',
+        config: { apiKey: provider.apiKey, baseURL: provider.baseUrl, model: embedderModel, dimensions: embedderDim },
+      },
+      vectorStore: {
+        provider: 'memory',
+        config: {
+          collectionName: 'new-bot-memories',
+          dbPath: path.join(this.dataDir, 'vectors.db'),
+          dimension: embedderDim,
+        },
+      },
+      historyStore: {
+        provider: 'sqlite',
+        config: { historyDbPath: path.join(this.dataDir, 'history.db') },
+      },
+    });
+    logger.info(`[mem0] local engine ready at ${this.dataDir}`);
+    return this.memory;
+  }
+
+  get enabled() {
+    const p = getActiveProvider(this.config);
+    return !!p?.apiKey;
+  }
+
+  // ---------- API ----------
+
+  async ping(): Promise<{ ok: boolean; message: string }> {
+    const p = getActiveProvider(this.config);
+    if (!p?.apiKey) return { ok: false, message: '请先在「模型设置」Tab 添加 Provider 并填 API Key' };
+    try {
+      this.ensureInit();
+      return { ok: true, message: '✅ Mem0 本地引擎就绪' };
+    } catch (e: any) {
+      return { ok: false, message: e.message ?? '初始化失败' };
+    }
+  }
+
+  async storeMessages(
+    messages: { role: 'user' | 'assistant'; content: string }[],
+    scope: { userId?: string; agentId?: string },
+  ): Promise<number> {
+    const p = getActiveProvider(this.config);
+    if (!p?.apiKey) return 0;
+    try {
+      const m = this.ensureInit();
+      const opts: any = {};
+      if (scope.userId) opts.userId = scope.userId;
+      if (scope.agentId) opts.agentId = scope.agentId;
+      const r = await (m as any).add(messages, opts);
+      const n = Array.isArray(r?.results) ? r.results.length : 0;
+      if (n > 0) logger.debug(`[mem0] stored ${n} fact(s) user=${scope.userId ?? '-'} group=${scope.agentId ?? '-'}`);
+      return n;
+    } catch (e: any) {
+      logger.warn('[mem0] add failed', e.message ?? e);
+      return 0;
+    }
+  }
+
+  async search(
+    query: string,
+    scope: { userId?: string; agentId?: string },
+    topK?: number,
+  ): Promise<Mem0Memory[]> {
+    const p = getActiveProvider(this.config);
+    if (!p?.apiKey || !query?.trim()) return [];
+    try {
+      const m = this.ensureInit();
+      const filters: any = {};
+      if (scope.userId) filters.user_id = scope.userId;
+      if (scope.agentId) filters.agent_id = scope.agentId;
+      const r = await (m as any).search(query, { filters, limit: topK ?? this.config.mem0.topK });
+      const list: Mem0Memory[] = (r?.results ?? []).map((x: any) => ({
+        id: x.id, memory: x.memory,
+        user_id: x.user_id ?? null, agent_id: x.agent_id ?? null,
+        categories: x.categories, score: x.score, created_at: x.created_at,
+      }));
+      return list;
+    } catch (e: any) {
+      logger.warn('[mem0] search failed', e.message ?? e);
+      return [];
+    }
+  }
+
+  static compileContextBlock(memories: Mem0Memory[]): string {
+    if (!memories.length) return '';
+    const lines = memories
+      .map((m) => `- ${m.memory}${m.score != null ? `（相似度 ${(m.score * 100).toFixed(0)}%）` : ''}`)
+      .join('\n');
+    return (
+      `# 关于用户的记忆（从本地长期记忆库召回）\n\n` +
+      `以下是关于这个用户/这个群的已知事实，请在回复中自然地利用这些信息。\n\n${lines}`
+    );
+  }
+
+  async list(scope: { userId?: string; agentId?: string }): Promise<Mem0Memory[]> {
+    const p = getActiveProvider(this.config);
+    if (!p?.apiKey) return [];
+    try {
+      const m = this.ensureInit();
+      const filters: any = {};
+      if (scope.userId) filters.user_id = scope.userId;
+      if (scope.agentId) filters.agent_id = scope.agentId;
+      const r = await (m as any).search(' ', { filters, limit: 200 });
+      return (r?.results ?? []);
+    } catch {
+      return [];
+    }
+  }
+
+  /** 清空某个 scope 的全部记忆 */
+  async clearScope(scope: { userId?: string; agentId?: string }): Promise<boolean> {
+    if (!this.memory) { this.ensureInit(); }
+    try {
+      const filters: any = {};
+      if (scope.userId) filters.user_id = scope.userId;
+      if (scope.agentId) filters.agent_id = scope.agentId;
+      await (this.memory as any).deleteAll({ filters });
+      logger.info(`[mem0] cleared scope user=${scope.userId ?? '-'} group=${scope.agentId ?? '-'}`);
+      return true;
+    } catch (e: any) {
+      logger.warn('[mem0] clear failed', e.message ?? e);
+      return false;
+    }
+  }
+}

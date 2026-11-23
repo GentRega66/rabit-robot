@@ -1,0 +1,25 @@
+{
+  "name": "new-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "基于 QQ Agent 官方协议的可扩展 QQ 机器人",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm --workspace server run dev",
+    "dev:client": "npm --workspace client run dev",
+    "build": "npm --workspaces run build",
+    "start": "npm --workspace server run start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "dependencies": {
+    "@qdrant/js-client-rest": "^1.18.0",
+    "better-sqlite3": "^11.9.1",
+    "mem0ai": "^3.3.1"
+  }
+}

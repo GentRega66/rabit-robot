@@ -1,0 +1,146 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import yaml from 'yaml';
+import { z } from 'zod';
+import type { BotConfig, LLMProvider, ProviderProtocol, DiscoveredModel } from './types.js';
+import { personaSchema, personaSchemaDefault } from './persona-schema.js';
+
+// ============ Provider schema ============
+const discoveredModelSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  contextWindow: z.number().optional(),
+  maxOutputTokens: z.number().optional(),
+  capabilities: z.array(z.string()).optional(),
+  owned_by: z.string().optional(),
+});
+
+const providerSchema = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9\-_]*$/, 'id 必须小写字母开头，只能含小写/数字/-/_'),
+  name: z.string().min(1, '显示名不能为空'),
+  baseUrl: z.string().min(1, 'API 地址不能为空'),
+  protocol: z.enum(['openai-chat', 'openai-response', 'anthropic-messages', 'gemini-generate'] as const),
+  apiKey: z.string().default(''),
+  models: z.array(discoveredModelSchema).default([]),
+  lastDiscoverAt: z.number().optional(),
+});
+
+// ============ 顶层 schema ============
+export const schema = z.object({
+  server: z.object({ port: z.number().default(7788), host: z.string().default('0.0.0.0') }).default({ port: 7788, host: '0.0.0.0' }),
+  qq: z.object({
+    appId: z.string().default(''),
+    appSecret: z.string().default(''),
+    sandbox: z.boolean().default(false),
+  }).default({ appId: '', appSecret: '', sandbox: false }),
+  mode: z.enum(['local', 'dsh']).default('local'),
+  providers: z.array(providerSchema).default([]),
+  activeLLM: z.object({ providerId: z.string().default(''), modelId: z.string().default('') }).default({ providerId: '', modelId: '' }),
+  persona: personaSchema.default(personaSchemaDefault()),
+  mem0: z.object({
+    enabled: z.boolean().default(false),
+    topK: z.number().min(1).max(20).default(5),
+    autoStore: z.boolean().default(true),
+    scope: z.enum(['all', 'user-only', 'group-only']).default('all'),
+  }).default({ enabled: false, topK: 5, autoStore: true, scope: 'all' }),
+  dsh: z.object({ endpoint: z.string().default(''), secret: z.string().default('') }).default({ endpoint: '', secret: '' }),
+  plugins: z.object({ dir: z.string().default('./plugins'), enable: z.array(z.string()).default([]) }).default({ dir: './plugins', enable: [] }),
+  log: z.object({ level: z.string().default('info'), filePath: z.string().default('./logs/new-bot.log') }).default({ level: 'info', filePath: './logs/new-bot.log' }),
+});
+
+// ============ 向后兼容：旧配置只有 llm 的，自动转成 providers ============
+function migrateLegacyLLM(raw: Record<string, unknown>): boolean {
+  if (!raw.llm || (Array.isArray(raw.providers) && raw.providers.length > 0)) return false;
+
+  const old = raw.llm as any;
+  const id = (old.provider ?? 'custom').toString().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+
+  const urlMap: Record<string, string> = {
+    deepseek: 'https://api.deepseek.com',
+    openai: 'https://api.openai.com/v1',
+    zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+    custom: old.baseUrl ?? '',
+  };
+
+  raw.providers = [
+    {
+      id,
+      name: old.provider ?? 'DeepSeek',
+      baseUrl: old.baseUrl ?? urlMap[old.provider] ?? '',
+      protocol: 'openai-chat',
+      apiKey: old.apiKey ?? '',
+      models: [{ id: old.model ?? '', name: old.model ?? '' }],
+    },
+  ];
+  raw.activeLLM = { providerId: id, modelId: old.model ?? '' };
+  delete raw.llm;
+  console.log(`[config] 旧 llm 配置自动迁移 → providers[0] id=${id} model=${old.model}`);
+  return true;
+}
+
+export function loadConfig(cwd = process.cwd()): BotConfig {
+  const explicitPath = process.env.NEW_BOT_CONFIG;
+  const candidates = explicitPath
+    ? [explicitPath]
+    : ['config.local.yaml', 'config.yaml', 'config.example.yaml'].map((f) => path.resolve(cwd, f));
+
+  let raw: Record<string, unknown> = {};
+  let loadedPath = '';
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const content = fs.readFileSync(p, 'utf-8');
+      raw = yaml.parse(content) ?? {};
+      loadedPath = p;
+      console.log(`[config] loaded from ${p}`);
+      break;
+    }
+  }
+
+  let migrated = false;
+  // 向后兼容：旧 llm → providers
+  if (migrateLegacyLLM(raw)) migrated = true;
+  // 向后兼容：有 systemPrompt 没 persona
+  if (!raw.persona && typeof (raw as any).systemPrompt === 'string') {
+    raw.persona = personaSchemaDefault();
+    (raw.persona as any).oneLineIntro = (raw as any).systemPrompt;
+    delete (raw as any).systemPrompt;
+    migrated = true;
+  }
+
+  const parsed = schema.parse(raw) as BotConfig;
+
+  // 确保 activeLLM 能指到有效 provider/model
+  if (parsed.providers.length > 0) {
+    const p = parsed.providers.find((x) => x.id === parsed.activeLLM.providerId) ?? parsed.providers[0];
+    const m = p.models.find((x) => x.id === parsed.activeLLM.modelId) ?? p.models[0];
+    parsed.activeLLM = { providerId: p.id, modelId: m?.id ?? '' };
+  }
+
+  // 如果发生了迁移，自动写回 yaml 持久化
+  if (migrated && loadedPath) {
+    try {
+      fs.writeFileSync(loadedPath, yaml.stringify(parsed), 'utf-8');
+      console.log(`[config] 已将迁移后的配置写回 ${loadedPath}`);
+    } catch (e) {
+      console.warn(`[config] 写回 yaml 失败（可能是权限）:`, e);
+    }
+  }
+
+  return parsed;
+}
+
+export function saveConfig(config: BotConfig, target?: string) {
+  const outPath = target ?? path.resolve(process.cwd(), 'config.local.yaml');
+  fs.writeFileSync(outPath, yaml.stringify(config), 'utf-8');
+  console.log(`[config] saved to ${outPath}`);
+}
+
+// ============ 便捷 helper ============
+
+/** 从 config 找当前激活的 provider（找不到返回 null） */
+export function getActiveProvider(cfg: BotConfig): LLMProvider | null {
+  return cfg.providers.find((p) => p.id === cfg.activeLLM.providerId) ?? cfg.providers[0] ?? null;
+}
+
+export type { LLMProvider, ProviderProtocol, DiscoveredModel };

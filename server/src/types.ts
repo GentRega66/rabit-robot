@@ -1,0 +1,168 @@
+/**
+ * 全量类型定义 —— 多 Provider + 多 LLM 模型
+ */
+
+export type RunMode = 'local' | 'dsh';
+
+/** API 协议（决定请求格式） */
+export type ProviderProtocol = 'openai-chat' | 'openai-response' | 'anthropic-messages' | 'gemini-generate';
+
+/** 可用模型条目（从 API discover 拿到） */
+export interface DiscoveredModel {
+  id: string;               // 模型 id（发给 API 的那个）
+  name?: string;            // 显示名（可读）
+  description?: string;
+  contextWindow?: number;   // 上下文窗口（如果 API 给了）
+  maxOutputTokens?: number;
+  capabilities?: string[];  // 比如 ['chat', 'vision', 'function-calling']
+  owned_by?: string;        // 服务商
+}
+
+/** 单个 Provider 配置（一个 API endpoint + 一个 key） */
+export interface LLMProvider {
+  /** 内部唯一 id，小写字母开头，比如 "deepseek" / "my-localllm" */
+  id: string;
+  /** 显示名 */
+  name: string;
+  /** API 基础地址（比如 https://api.deepseek.com） */
+  baseUrl: string;
+  /** 协议 */
+  protocol: ProviderProtocol;
+  /** API Key */
+  apiKey: string;
+  /** 发现的可用模型（discover 时写入，持久化） */
+  models: DiscoveredModel[];
+  /** 上次 discover 时间戳 */
+  lastDiscoverAt?: number;
+}
+
+/** 选择哪个模型干活 */
+export interface ActiveLLM {
+  providerId: string;
+  modelId: string;
+}
+
+// ================== ChatMessage / BotReply / Adapter ==================
+
+/** 一条聊天消息（从协议层抽象出来） */
+export interface ChatMessage {
+  id: string;
+  guildId: string;        // 频道 guild_id（频道消息有，群消息为空）
+  channelId: string;      // 频道子 channel_id
+  groupOpenid?: string;   // QQ 群 openid（群消息有，频道为空）
+  userId: string;
+  username: string;
+  content: string;
+  timestamp: number;
+  atBot: boolean;         // 是否 @机器人（主动触发）
+  raw?: unknown;
+}
+
+export interface BotReply {
+  channelId: string;
+  content: string;
+  replyMessageId?: string;
+}
+
+export interface ChatAdapter {
+  readonly name: string;
+  handle(msg: ChatMessage, ctx: BotContext): Promise<BotReply | null>;
+}
+
+export interface BotContext {
+  config: BotConfig;
+  sendReply(reply: BotReply): Promise<void>;
+  log(level: LogLevel, message: string, meta?: unknown): void;
+}
+
+export type LogLevel = 'info' | 'warn' | 'error' | 'debug';
+
+export interface NewBotPlugin {
+  id: string;
+  name: string;
+  description?: string;
+  setup(ctx: BotContext): Promise<void> | void;
+  onMessage?(msg: ChatMessage, ctx: BotContext): Promise<BotReply | string | boolean | null | void>;
+  destroy?(): Promise<void> | void;
+}
+
+// ================== Persona ==================
+export interface PersonaExample { user: string; bot: string }
+
+export interface Persona {
+  name: string;
+  age: string;
+  gender: '女' | '男' | '无性' | '可切换';
+  species: string;
+  oneLineIntro: string;
+  traits: { openness: number; agreeableness: number; extroversion: number; conscientiousness: number; neuroticism: number };
+  speech: {
+    tone: string;
+    prefixes: string[];
+    suffixes: string[];
+    emoticons: string[];
+    forbiddenWords: string[];
+    languageMix: 'pure-cn' | 'cn-japanese' | 'cn-english' | 'cn-mixed';
+  };
+  rules: {
+    maxReplyLength: number;
+    alwaysUseEmoji: boolean;
+    addressByUsername: boolean;
+    canTellDirtyJokes: boolean;
+    sensitiveTopicStrategy: '拒绝' | '中立' | '随便聊';
+    fallbacks: string[];
+  };
+  relationship: { groupRole: string; attitudeToUsers: string; greetings: string[]; farewells: string[] };
+  backstory: string;
+  examples: PersonaExample[];
+}
+
+// ================== 群聊管理 ==================
+export interface GroupProfile {
+  guildId: string;
+  name: string;
+  impression: string;
+  jargon: Record<string, string>;
+  nicknames: Record<string, string>;
+  personaOverride?: Persona | null;
+  lastActiveAt: number;
+  paused?: boolean;
+}
+
+// ================== 记忆（Mem0 本地 · SQLite 持久化） ==================
+export interface Mem0Config {
+  enabled: boolean;
+  topK: number;
+  autoStore: boolean;
+  scope: 'all' | 'user-only' | 'group-only';
+}
+
+// ================== 全量配置 ==================
+export interface BotConfig {
+  server: { port: number; host: string };
+  qq: { appId: string; appSecret: string; sandbox: boolean };
+  mode: RunMode;
+  /** 多 Provider 列表 */
+  providers: LLMProvider[];
+  /** 当前干活的 LLM */
+  activeLLM: ActiveLLM;
+  persona: Persona;
+  mem0: Mem0Config;
+  dsh: { endpoint: string; secret: string };
+  plugins: { dir: string; enable: string[] };
+}
+
+// ================== Mem0 返回结构（摘自官方 v3） ==================
+export interface Mem0Memory {
+  id: string;
+  memory: string;
+  user_id: string | null;
+  agent_id: string | null;
+  app_id: string | null;
+  run_id: string | null;
+  categories?: string[];
+  metadata?: Record<string, unknown>;
+  created_at?: string;
+  updated_at?: string;
+  score?: number;
+}

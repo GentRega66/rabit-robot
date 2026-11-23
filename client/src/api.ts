@@ -1,0 +1,119 @@
+export type RunMode = 'local' | 'dsh';
+
+export type ProviderProtocol = 'openai-chat' | 'openai-response' | 'anthropic-messages' | 'gemini-generate';
+
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+  description?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  capabilities?: string[];
+  owned_by?: string;
+}
+
+export interface LLMProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  protocol: ProviderProtocol;
+  apiKey: string;
+  models: DiscoveredModel[];
+  lastDiscoverAt?: number;
+}
+
+export interface ActiveLLM {
+  providerId: string;
+  modelId: string;
+}
+
+export interface PersonaExample { user: string; bot: string }
+
+export interface Persona {
+  name: string;
+  age: string;
+  gender: '女' | '男' | '无性' | '可切换';
+  species: string;
+  oneLineIntro: string;
+  traits: {
+    openness: number; agreeableness: number; extroversion: number;
+    conscientiousness: number; neuroticism: number;
+  };
+  speech: {
+    tone: string;
+    prefixes: string[]; suffixes: string[]; emoticons: string[];
+    forbiddenWords: string[];
+    languageMix: 'pure-cn' | 'cn-japanese' | 'cn-english' | 'cn-mixed';
+  };
+  rules: {
+    maxReplyLength: number; alwaysUseEmoji: boolean; addressByUsername: boolean;
+    canTellDirtyJokes: boolean; sensitiveTopicStrategy: '拒绝' | '中立' | '随便聊';
+    fallbacks: string[];
+  };
+  relationship: {
+    groupRole: string; attitudeToUsers: string; greetings: string[]; farewells: string[];
+  };
+  backstory: string;
+  examples: PersonaExample[];
+}
+
+export interface GroupProfile {
+  guildId: string;
+  name: string;
+  impression: string;
+  jargon: Record<string, string>;
+  nicknames: Record<string, string>;
+  personaOverride?: Persona | null;
+  lastActiveAt: number;
+  paused?: boolean;
+}
+
+export interface Mem0Config {
+  enabled: boolean;
+  topK: number;
+  autoStore: boolean;
+  scope: 'all' | 'user-only' | 'group-only';
+}
+
+export interface BotConfig {
+  server: { port: number; host: string };
+  qq: { appId: string; appSecret: string; sandbox: boolean };
+  mode: RunMode;
+  providers: LLMProvider[];
+  activeLLM: ActiveLLM;
+  persona: Persona;
+  mem0: Mem0Config;
+  dsh: { endpoint: string; secret: string };
+  plugins: { dir: string; enable: string[] };
+}
+
+export interface Mem0Memory {
+  id: string;
+  memory: string;
+  user_id: string | null;
+  agent_id: string | null;
+  categories?: string[];
+  score?: number;
+  created_at?: string;
+}
+
+export interface LogEntry {
+  id: string;
+  level: 'info' | 'warn' | 'error' | 'debug';
+  time: number;
+  message: string;
+  meta?: unknown;
+}
+
+const API = (import.meta.env.VITE_API ?? '') as string;
+
+export async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(API + path, init);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export function wsURL(): string {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${proto}://${location.host}/ws`;
+}

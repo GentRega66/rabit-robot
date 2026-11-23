@@ -1,0 +1,118 @@
+import { Routes, Route, NavLink } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import Dashboard from './pages/Dashboard';
+import Config from './pages/Config';
+import Plugins from './pages/Plugins';
+import Logs from './pages/Logs';
+import Groups from './pages/Groups';
+import Memories from './pages/Memories';
+import { wsURL } from './api';
+import type { LogEntry } from './api';
+
+const navItems = [
+  { to: '/',           label: '仪表盘',    icon: '🏠' },
+  { to: '/groups',     label: '群聊管理',  icon: '💬' },
+  { to: '/memories',   label: '记忆管理',  icon: '🧠' },
+  { to: '/config',     label: '配置',      icon: '⚙️' },
+  { to: '/plugins',    label: '插件',      icon: '🧩' },
+  { to: '/logs',       label: '日志',      icon: '📜' },
+];
+
+export default function App() {
+  const [online, setOnline] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    const ws = new WebSocket(wsURL());
+    wsRef.current = ws;
+    ws.onopen = () => setOnline(true);
+    ws.onclose = () => setOnline(false);
+    ws.onerror = () => setOnline(false);
+
+    // 心跳
+    const hb = setInterval(() => {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
+    }, 30000);
+    return () => {
+      clearInterval(hb);
+      ws.close();
+    };
+  }, []);
+
+  return (
+    <div className="min-h-screen relative overflow-hidden">
+      {/* 背景装饰 */}
+      <div className="pointer-events-none absolute inset-0 -z-10">
+        <div className="absolute -top-24 -left-10 w-72 h-72 rounded-full bg-sakura-300/40 blur-3xl floaty" />
+        <div className="absolute top-40 -right-16 w-80 h-80 rounded-full bg-sky2-300/40 blur-3xl floaty" style={{ animationDelay: '1.5s' }} />
+        <div className="absolute bottom-0 left-1/3 w-96 h-96 rounded-full bg-cream-200/70 blur-3xl floaty" style={{ animationDelay: '3s' }} />
+      </div>
+
+      <div className="max-w-6xl mx-auto px-6 py-8">
+        {/* 顶栏 */}
+        <header className="flex items-center justify-between mb-8">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sakura-400 to-sky2-500 flex items-center justify-center text-2xl shadow-soft">
+              🐰
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-wide text-ink-900">New Bot</h1>
+              <p className="text-xs text-ink-800/60">QQ 官方协议 · 可扩展 · 奶油粉蓝控制台</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className={`chip ${online ? 'bg-sky2-300/60 text-sky2-600' : 'bg-sakura-300/60 text-sakura-500'}`}>
+              <span className={`w-2 h-2 rounded-full ${online ? 'bg-sky2-500' : 'bg-sakura-500'} pulse-dot`} />
+              {online ? '在线' : '离线'}
+            </span>
+            <a
+              href="https://github.com"
+              target="_blank"
+              className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+            >
+              🌸 项目
+            </a>
+          </div>
+        </header>
+
+        {/* 导航 */}
+        <nav className="glass rounded-3xl p-2 mb-8 flex gap-2">
+          {navItems.map((n) => (
+            <NavLink
+              key={n.to}
+              to={n.to}
+              end={n.to === '/'}
+              className={({ isActive }) =>
+                `flex-1 text-center px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-200 ${
+                  isActive
+                    ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
+                    : 'text-ink-800/70 hover:text-ink-900 hover:bg-white/60'
+                }`
+              }
+            >
+              <span className="mr-1">{n.icon}</span>
+              {n.label}
+            </NavLink>
+          ))}
+        </nav>
+
+        {/* 内容 */}
+        <main className="glass rounded-3xl p-6 min-h-[480px]">
+          <Routes>
+            <Route path="/" element={<Dashboard ws={wsRef.current} />} />
+            <Route path="/groups" element={<Groups />} />
+            <Route path="/memories" element={<Memories />} />
+            <Route path="/config" element={<Config />} />
+            <Route path="/plugins" element={<Plugins />} />
+            <Route path="/logs" element={<Logs ws={wsRef.current} />} />
+          </Routes>
+        </main>
+
+        <footer className="mt-6 text-center text-xs text-ink-800/50">
+          Made with 🐰 · New Bot · © {new Date().getFullYear()}
+        </footer>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,32 @@
+# New Bot 主配置（示例），实际生效路径由 NODE_ENV 决定
+# 复制为 config.yaml 后修改
+
+server:
+  port: 7788
+  host: 0.0.0.0
+
+qq:
+  appId: "你的QQ机器人AppID"
+  appSecret: "你的AppSecret"
+  sandbox: false              # true = 沙盒环境
+
+mode: local                   # local | dsh
+# local 模式：本机直连大模型
+llm:
+  provider: deepseek          # openai | deepseek | zhipu | custom
+  baseUrl: "https://api.deepseek.com"
+  apiKey: "sk-xxxxxx"
+  model: "deepseek-chat"
+  systemPrompt: "你是一个可爱的二次元QQ群助手，回答要简洁、温柔、带些颜文字。"
+
+# dsh 模式：只做转发
+dsh:
+  endpoint: "https://your-dsh.example.com/qq/webhook"
+  secret: ""                  # 可选签名
+
+plugins:
+  dir: "./plugins"
+  enable:
+    - echo
+    - help
+    - weather                 # 示例插件，可按需移除

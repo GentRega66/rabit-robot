@@ -1,0 +1,240 @@
+/**
+ * LLM Provider 抽象 —— 支持四种协议
+ *
+ *   openai-chat      →  /chat/completions    (deepseek / openai / 大多数中转站)
+ *   openai-response  →  /responses            (openai 新 API)
+ *   anthropic-messages → /v1/messages         (anthropic claude)
+ *   gemini-generate   →  /v1beta/models/:id:generateContent   (google gemini)
+ *
+ * 以及各协议的 /models 端点用于 discover 可用模型
+ */
+import OpenAI from 'openai';
+import type { DiscoveredModel, LLMProvider, ProviderProtocol } from './types.js';
+import { logger } from './logger.js';
+
+// ============ 协议到 discover endpoint 的映射 ============
+function discoverUrl(protocol: ProviderProtocol, baseUrl: string): string {
+  // 去掉尾部 / 统一处理
+  const u = baseUrl.replace(/\/+$/, '');
+  switch (protocol) {
+    case 'openai-chat':
+    case 'openai-response':
+      return `${u}/models`;
+    case 'anthropic-messages':
+      // Anthropic 没有标准 /models，返回 [] 让前端手动填
+      return '';
+    case 'gemini-generate':
+      return `https://generativelanguage.googleapis.com/v1beta/models`;
+  }
+}
+
+// ============ discover 可用模型 ============
+export async function discoverModels(p: LLMProvider): Promise<DiscoveredModel[]> {
+  const url = discoverUrl(p.protocol, p.baseUrl);
+  if (!url) return []; // 没有 discover endpoint
+
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (p.apiKey) {
+    if (p.protocol === 'anthropic-messages') headers['x-api-key'] = p.apiKey;
+    else headers['authorization'] = `Bearer ${p.apiKey}`;
+  }
+
+  try {
+    const resp = await fetch(
+      p.protocol === 'gemini-generate' ? `${url}?key=${encodeURIComponent(p.apiKey)}` : url,
+      { headers },
+    );
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => '');
+      throw new Error(`HTTP ${resp.status}: ${body.slice(0, 200)}`);
+    }
+    const json: any = await resp.json();
+
+    switch (p.protocol) {
+      case 'openai-chat':
+      case 'openai-response':
+        // OpenAI: { data: [{id, owned_by, ...}] }
+        if (Array.isArray(json.data)) {
+          return json.data.map((m: any) => ({
+            id: m.id,
+            name: m.id,
+            owned_by: m.owned_by,
+            contextWindow: m.context_length,
+            capabilities: extractCapabilities(m.id),
+          }));
+        }
+        return [];
+
+      case 'gemini-generate':
+        // Gemini: { models: [{name, displayName, inputTokenLimit, outputTokenLimit, supportedGenerationMethods}] }
+        if (Array.isArray(json.models)) {
+          return json.models.map((m: any) => ({
+            id: m.name?.replace(/^models\//, ''),
+            name: m.displayName,
+            description: m.description,
+            contextWindow: m.inputTokenLimit,
+            maxOutputTokens: m.outputTokenLimit,
+            capabilities: m.supportedGenerationMethods,
+          }));
+        }
+        return [];
+
+      case 'anthropic-messages':
+        return []; // 无 discover endpoint
+    }
+  } catch (e: any) {
+    logger.warn(`[llm-provider] discover ${p.id} (${p.protocol}) 失败:`, e?.message ?? e);
+    throw e;
+  }
+}
+
+function extractCapabilities(modelId: string): string[] {
+  const caps: string[] = ['chat'];
+  const id = modelId.toLowerCase();
+  if (id.includes('vision') || id.includes('vl')) caps.push('vision');
+  if (id.includes('embed')) caps.push('embedding');
+  if (id.includes('whisper')) caps.push('audio');
+  if (id.includes('dall') || id.includes('image')) caps.push('image');
+  return caps;
+}
+
+// ============ 协议到 OpenAI SDK compatibility 映射 ============
+/**
+ * 把我们的 LLMProvider + ActiveLLM 组合成一个 OpenAI SDK client
+ * 大多数情况足够用（OpenAI-compatible 中转站 / deepseek / openai 都能直接用）
+ *
+ * Anthropic / Gemini 需要走各自的 SDK，这里返回 null 表示协议不兼容
+ */
+export function makeOpenAIClient(p: LLMProvider): OpenAI | null {
+  if (p.protocol !== 'openai-chat') return null;
+  return new OpenAI({ apiKey: p.apiKey || undefined, baseURL: p.baseUrl });
+}
+
+// ============ chat 调用（协议路由） ============
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'developer';
+  content: string;
+}
+
+export interface ChatOptions {
+  model: string;
+  messages: ChatMessage[];
+  max_tokens?: number;
+  temperature?: number;
+}
+
+export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
+  switch (p.protocol) {
+    case 'openai-chat':
+    case 'openai-response':
+      return chatOpenAI(p, opts);
+    case 'anthropic-messages':
+      return chatAnthropic(p, opts);
+    case 'gemini-generate':
+      return chatGemini(p, opts);
+  }
+}
+
+// ----- OpenAI-compatible（含 deepseek / 中转站） -----
+async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<string> {
+  const body: any = {
+    model: opts.model,
+    messages: opts.messages,
+    max_tokens: opts.max_tokens ?? 512,
+    temperature: opts.temperature ?? 0.8,
+  };
+  const url = p.protocol === 'openai-response'
+    ? `${p.baseUrl.replace(/\/+$/, '')}/responses`
+    : `${p.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${p.apiKey}`,
+  };
+
+  const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+
+  if (p.protocol === 'openai-response') {
+    return json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '';
+  }
+  return json?.choices?.[0]?.message?.content?.trim() ?? '';
+}
+
+// ----- Anthropic -----
+async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<string> {
+  const body: any = {
+    model: opts.model,
+    max_tokens: opts.max_tokens ?? 512,
+    temperature: opts.temperature ?? 0.8,
+    messages: opts.messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({ role: m.role === 'developer' ? 'user' : m.role, content: m.content })),
+  };
+  const systemMsgs = opts.messages.filter((m) => m.role === 'system');
+  if (systemMsgs.length) body.system = systemMsgs.map((m) => ({ type: 'text', text: m.content }));
+
+  const resp = await fetch(`${p.baseUrl.replace(/\/+$/, '')}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': p.apiKey, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  return json?.content?.map((b: any) => b.text).join('') ?? '';
+}
+
+// ----- Gemini -----
+async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<string> {
+  const url = `${p.baseUrl.replace(/\/+$/, '')}/v1beta/models/${opts.model}:generateContent?key=${encodeURIComponent(p.apiKey)}`;
+
+  const systemMsgs = opts.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+  const history = opts.messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+
+  const body: any = {
+    contents: history,
+    generationConfig: {
+      maxOutputTokens: opts.max_tokens ?? 512,
+      temperature: opts.temperature ?? 0.8,
+    },
+  };
+  if (systemMsgs) body.systemInstruction = { parts: [{ text: systemMsgs }] };
+
+  const resp = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  return json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('')?.trim() ?? '';
+}
+
+// ============ embeddings（目前只有 OpenAI 协议支持 discover 后的 embedding model 选择） ============
+export async function embed(p: LLMProvider, model: string, input: string | string[]): Promise<number[][]> {
+  if (p.protocol !== 'openai-chat') {
+    // Anthropic / Gemini 暂时不做，mem0 会 fallback 或报错
+    throw new Error(`embed 暂不支持协议 ${p.protocol}，请用 OpenAI-compatible provider`);
+  }
+  const url = `${p.baseUrl.replace(/\/+$/, '')}/embeddings`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${p.apiKey}` },
+    body: JSON.stringify({ model, input }),
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  if (Array.isArray(input)) return json.data.map((d: any) => d.embedding);
+  return [json.data[0].embedding];
+}

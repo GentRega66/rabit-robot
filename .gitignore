@@ -1,0 +1,34 @@
+# ===== dependencies & build =====
+node_modules/
+dist/
+*.tsbuildinfo
+vite.config.ts.timestamp-*
+
+# ===== env & secrets =====
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ===== local config with real keys =====
+server/config.local.yaml
+
+# ===== local data (Mem0 SQLite, group store) =====
+data/
+server/data/
+*.db
+*.db-journal
+
+# ===== logs =====
+*.log
+logs/
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== IDE =====
+.vscode/
+.idea/
+*.swp
