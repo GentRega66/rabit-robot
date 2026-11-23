@@ -163,7 +163,8 @@ export function loadConfig(cwd = process.cwd()): BotConfig {
 }
 
 export function saveConfig(config: BotConfig, target?: string) {
-  const outPath = target ?? path.resolve(process.cwd(), 'config.local.yaml');
+  const outPath = target ?? process.env.NEW_BOT_CONFIG ?? path.resolve(process.cwd(), 'config.local.yaml');
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, yaml.stringify(config), 'utf-8');
   console.log(`[config] saved to ${outPath}`);
 }

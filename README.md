@@ -273,7 +273,38 @@ export default plugin;
 
 ---
 
-## 7. 生产部署
+## 7. Windows 打包（便携版 / 安装包）
+
+```bash
+npm run build:portable
+```
+
+脚本会自动构建前后端、复制 Node 运行时与生产依赖，产物在 `release/`：
+
+| 产物 | 说明 |
+| --- | --- |
+| `release/RabbitRobot/` | 便携目录，双击 `start.cmd` 即可运行 |
+| `release/RabbitRobot-portable.zip` | 可直接分发的绿色版压缩包 |
+| `release/RabbitRobot.iss` | Inno Setup 安装脚本 |
+| `release/RabbitRobot-Setup.exe` | 安装包（需要本机装有 Inno Setup 6 才会生成） |
+
+生成安装包：
+
+```bash
+winget install --id JRSoftware.InnoSetup -e
+npm run build:portable
+```
+
+打包版的行为：
+
+- `start-hidden.vbs` / 开始菜单快捷方式会**后台启动**，并自动打开 http://localhost:7788
+- 控制台与 API 合并到同一个端口 `7788`，不再需要单独的前端服务
+- 配置、日志、记忆、群数据都写入 `%APPDATA%\RabbitRobot`
+- 首次启动配置为空，在控制台填好 QQ 与模型后保存即可热重载连接，无需重启
+- 停止：开始菜单「Stop Rabbit Robot」或运行目录下的 `stop.cmd`
+- 卸载不会删除 `%APPDATA%\RabbitRobot` 里的数据
+
+## 8. 生产部署
 
 ```bash
 npm run build        # 构建前后端
@@ -287,7 +318,7 @@ npm run start        # 启动后端（默认 7788）
 
 ---
 
-## 8. 目录结构
+## 9. 目录结构
 
 ```
 rabbit-robot/
@@ -318,7 +349,7 @@ rabbit-robot/
 
 ---
 
-## 9. 许可
+## 10. 许可
 
 本项目使用 **木兰宽松许可证，第 2 版（Mulan PSL v2）**，详见 [LICENSE](./LICENSE)。
 

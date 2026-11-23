@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Memory } from 'mem0ai/oss';
 import type { BotConfig } from './types.js';
+import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
 
@@ -29,7 +30,7 @@ export class Mem0Client {
   private dataDir: string;
 
   constructor(private config: BotConfig) {
-    this.dataDir = path.resolve('data', 'mem0');
+    this.dataDir = path.join(DATA_DIR, 'mem0');
     try { fs.mkdirSync(this.dataDir, { recursive: true }); } catch { /* sandbox */ }
   }
 

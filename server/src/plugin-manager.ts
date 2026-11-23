@@ -54,17 +54,17 @@ export class PluginManager {
   }
 
   private async resolve(id: string, builtinDir: string, externalDir: string): Promise<NewBotPlugin | null> {
-    // 1. 内置插件：src/plugins/<id>.ts 或 index.ts 导出
-    const builtinIndex = path.join(builtinDir, id, 'index.ts');
-    const builtinSingle = path.join(builtinDir, `${id}.ts`);
-    for (const p of [builtinIndex, builtinSingle]) {
-      if (fs.existsSync(p)) {
-        const mod = await import(pathToFileURL(p).href);
-        return (mod.plugin ?? mod.default) as NewBotPlugin;
+    // 1. 内置插件：src/plugins（开发 .ts）或 dist/plugins（打包 .js）
+    for (const ext of ['.ts', '.js']) {
+      for (const p of [path.join(builtinDir, id, `index${ext}`), path.join(builtinDir, `${id}${ext}`)]) {
+        if (fs.existsSync(p)) {
+          const mod = await import(pathToFileURL(p).href);
+          return (mod.plugin ?? mod.default) as NewBotPlugin;
+        }
       }
     }
 
-    // 2. 外部插件目录
+    // 2. 外部插件目录（.js / .mjs / .cjs）
     const extIndex = path.join(externalDir, id, 'index.js');
     const extSingle = path.join(externalDir, `${id}.js`);
     for (const p of [extIndex, extSingle]) {

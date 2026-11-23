@@ -4,6 +4,8 @@ import { WebSocketServer } from 'ws';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { exec } from 'node:child_process';
+import { CLIENT_DIST, BUILTIN_PLUGIN_DIR } from './paths.js';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
@@ -185,7 +187,7 @@ app.get('/api/plugins', (_req, res) => {
   res.json({
     enable: config.plugins.enable,
     dir: config.plugins.dir,
-    builtin: scanPluginDir(path.resolve('src/plugins'), ['index.ts'], ['.ts']),
+    builtin: scanPluginDir(BUILTIN_PLUGIN_DIR, ['index.ts', 'index.js'], ['.ts', '.js']),
     external: scanPluginDir(path.resolve(config.plugins.dir), ['index.js', 'index.mjs'], ['.js', '.mjs', '.cjs']),
     dsh: engine.dshToolStatus(),
   });
@@ -315,6 +317,17 @@ app.delete('/api/mem0', async (req, res) => {
   res.json({ ok });
 });
 
+// ---------- 静态前端（打包 / 生产模式） ----------
+if (fs.existsSync(CLIENT_DIST)) {
+  app.use(express.static(CLIENT_DIST));
+  // SPA fallback：非 API 路径都交给 index.html
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+  logger.info(`[api] 托管前端静态文件: ${CLIENT_DIST}`);
+}
+
 // ---------- 启动 ----------
 server.listen(config.server.port, config.server.host, async () => {
   logger.info(`[api] REST + WS listening on http://${config.server.host}:${config.server.port}`);
@@ -322,6 +335,17 @@ server.listen(config.server.port, config.server.host, async () => {
     await engine.start();
   } catch (err) {
     logger.error('[engine] 启动失败', err);
+  }
+
+  // 打包版启动时自动打开控制台
+  if (process.env.RABBIT_OPEN_BROWSER === '1') {
+    const url = `http://localhost:${config.server.port}`;
+    setTimeout(() => {
+      const cmd = process.platform === 'win32'
+        ? `start "" "${url}"`
+        : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+      exec(cmd, () => {});
+    }, 800);
   }
 });
 

@@ -12,6 +12,7 @@
     "dev:server": "npm --workspace server run dev",
     "dev:client": "npm --workspace client run dev",
     "build": "npm --workspaces run build",
+    "build:portable": "powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
     "start": "npm --workspace server run start",
     "postinstall": "node scripts/ensure-dsh-shim.mjs"
   },

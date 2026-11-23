@@ -12,6 +12,7 @@ import { ProactiveChatter } from './proactive.js';
 import { compilePersona } from './persona-compiler.js';
 import { shouldReplyLLM } from './should-reply.js';
 import { getActiveProvider } from './config.js';
+import { BUILTIN_PLUGIN_DIR } from './paths.js';
 import { DshToolBridge } from './dsh-bridge.js';
 import { logger } from './logger.js';
 
@@ -68,7 +69,7 @@ export class NewBotEngine {
     await this.loadDshTools();
 
     // 4. 加载插件
-    const builtinDir = path.resolve('src/plugins');
+    const builtinDir = BUILTIN_PLUGIN_DIR;
     const externalDir = path.resolve(this.config.plugins.dir);
     await this.plugins.load(this.config.plugins.enable, this.ctx, builtinDir, externalDir);
 
@@ -126,7 +127,7 @@ export class NewBotEngine {
     this.mem0 = new Mem0Client(next);
     this.mood.setConfig(next);
     await this.plugins.destroyAll();
-    const builtinDir = path.resolve('src/plugins');
+    const builtinDir = BUILTIN_PLUGIN_DIR;
     const externalDir = path.resolve(next.plugins.dir);
     await this.plugins.load(next.plugins.enable, this.ctx, builtinDir, externalDir);
     await this.loadDshTools();

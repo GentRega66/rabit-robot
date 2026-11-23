@@ -5,9 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GroupProfile } from './types.js';
+import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 
-const DEFAULT_DIR = './data/groups.json';
+const DEFAULT_DIR = path.join(DATA_DIR, 'groups.json');
 
 export class GroupStore {
   private store: Record<string, GroupProfile> = {};

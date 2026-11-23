@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { BotConfig, ChatMessage, LLMProvider } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat } from './llm-provider.js';
+import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 
 export type MoodKind = '日常' | '低落' | '生气' | '撒娇' | '困倦';
@@ -34,7 +35,7 @@ export class MoodStore {
   private filePath: string;
   private saveTimer?: NodeJS.Timeout;
 
-  constructor(private config: BotConfig, filePath = './data/mood.json') {
+  constructor(private config: BotConfig, filePath = path.join(DATA_DIR, 'mood.json')) {
     this.filePath = path.resolve(filePath);
     this.load();
   }
