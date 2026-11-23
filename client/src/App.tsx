@@ -6,7 +6,7 @@ import Plugins from './pages/Plugins';
 import Logs from './pages/Logs';
 import Groups from './pages/Groups';
 import Memories from './pages/Memories';
-import { wsURL } from './api';
+import { wsURL, api } from './api';
 import type { LogEntry } from './api';
 
 const navItems = [
@@ -20,6 +20,8 @@ const navItems = [
 
 export default function App() {
   const [online, setOnline] = useState(false);
+  const [quitOpen, setQuitOpen] = useState(false);
+  const [stopped, setStopped] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -38,6 +40,28 @@ export default function App() {
       ws.close();
     };
   }, []);
+
+  const quitService = async () => {
+    setQuitOpen(false);
+    try {
+      await api('/api/shutdown', { method: 'POST' });
+    } catch { /* 服务已退出时连接会断开，忽略 */ }
+    setStopped(true);
+  };
+
+  if (stopped) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-6">
+        <div className="glass rounded-3xl p-10 max-w-md text-center">
+          <div className="text-5xl mb-4">🐰💤</div>
+          <h1 className="text-xl font-bold text-ink-900 mb-2">Rabbit Robot 已停止运行</h1>
+          <p className="text-sm text-ink-800/70 leading-relaxed">
+            现在可以关闭这个页面了。下次想启动时，双击桌面上的「Rabbit Robot」，或在开始菜单里找到「启动 Rabbit Robot」。
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen relative overflow-hidden">
@@ -70,6 +94,14 @@ export default function App() {
               <span className={`w-2 h-2 rounded-full ${online ? 'bg-sky2-500' : 'bg-sakura-500'} pulse-dot`} />
               {online ? '在线' : '离线'}
             </span>
+            <button
+              type="button"
+              onClick={() => setQuitOpen(true)}
+              title="停止后台服务并退出"
+              className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+            >
+              ⏻ 退出服务
+            </button>
             <a
               href="https://gitee.com/gentrega/rabbit-robot"
               target="_blank"
@@ -119,6 +151,33 @@ export default function App() {
           Made with 🐰 · Rabbit Robot · © {new Date().getFullYear()}
         </footer>
       </div>
+
+      {quitOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/30 backdrop-blur-sm px-6">
+          <div className="glass rounded-3xl p-6 max-w-sm w-full shadow-soft">
+            <h2 className="text-lg font-bold text-ink-900 mb-2">停止 Rabbit Robot？</h2>
+            <p className="text-sm text-ink-800/70 leading-relaxed mb-5">
+              服务会立即退出，QQ 机器人将不再回复消息。之后可以从桌面图标或开始菜单重新启动。
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setQuitOpen(false)}
+                className="px-4 py-2 rounded-2xl text-sm bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={quitService}
+                className="px-4 py-2 rounded-2xl text-sm font-medium bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft"
+              >
+                退出服务
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

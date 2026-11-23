@@ -357,9 +357,20 @@ server.listen(config.server.port, config.server.host, async () => {
   }
 });
 
+app.post('/api/shutdown', (_req, res) => {
+  res.json({ ok: true });
+  setTimeout(() => { void shutdown(); }, 300);
+});
+
 const shutdown = async () => {
-  await engine.stop();
+  try { await engine.stop(); } catch { /* ignore */ }
+  // 浏览器还挂着 WS，先强制断开，否则 server.close 永远等不到回调
+  for (const client of wss.clients) {
+    try { client.terminate(); } catch { /* ignore */ }
+  }
+  wss.close();
   server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
