@@ -5,7 +5,8 @@ import { PluginManager } from './plugin-manager.js';
 import { DSHAdapter, LocalLLMAdapter } from './adapters.js';
 import { GroupStore } from './group-store.js';
 import { Mem0Client } from './mem0-client.js';
-import { shouldReply } from './should-reply.js';
+import { shouldReplyLLM } from './should-reply.js';
+import { getActiveProvider } from './config.js';
 import { logger } from './logger.js';
 
 /**
@@ -93,12 +94,18 @@ export class NewBotEngine {
 
     // ===== 4. 主动回复 =====
     //   - 被 @ 必回
-    //   - 没被 @ → 走 shouldReply 判定（关键词/情感/概率）
+    //   - 没被 @ → 让 LLM 判断要不要接（硬跳过 + LLM 极简判定，只输出 REPLY/SKIP）
     let willReply = msg.atBot;
     let replyReason = msg.atBot ? 'atBot' : '';
 
     if (!willReply) {
-      const decision = shouldReply(msg, this.config.persona);
+      const provider = getActiveProvider(this.config) ?? undefined;
+      const decision = await shouldReplyLLM(
+        provider,
+        this.config.activeLLM.modelId,
+        msg,
+        this.config.persona,
+      );
       if (decision.reply) {
         willReply = true;
         replyReason = decision.reason;

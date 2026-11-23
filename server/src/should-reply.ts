@@ -1,13 +1,17 @@
-import type { ChatMessage, Persona } from './types.js';
+import type { ChatMessage, Persona, LLMProvider } from './types.js';
+import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
 
 /**
- * 接话判定器 —— 决定机器人要不要对群里某条非 @ 消息接话
+ * 接话判定 —— 让 LLM 自己判断要不要接
  *
- * 三层策略：
- *   1. 硬跳过（必不回）：太短、纯表情、命令、刷屏
- *   2. 关键词/情感触发（大概率回）：提到名字、爱好、疑问句、情感宣泄
- *   3. 概率触发（小概率回）：热闹场合凑一句
+ * 两层：
+ *   1. 硬跳过（必不回，零成本）：太短/纯表情/命令/纯链接/机器人自己发的
+ *   2. LLM 判定（几乎零成本，只输出 1 token）：REPLY 或 SKIP
+ *
+ * 为什么只输出 1 token？因为判定不需要生成回复内容，
+ * 只是让 LLM 看一眼上下文 + 当前消息，拍板"要不要接"。
+ * deepseek-chat 1 token ≈ 0.0001 元，一条判定几乎免费。
  */
 
 export interface ShouldReplyResult {
@@ -15,145 +19,133 @@ export interface ShouldReplyResult {
   reason: string;
 }
 
-// ---- 硬跳过 ----
-const SKIP_PATTERNS = [
-  /^[\s\S]{0,2}$/,             // 太短（≤2字符）
-  /^[哈嗯啊哦呃呵]+[哈嗯啊哦呃呵~！。.]*$/,  // 纯语气词
-  /^[\p{Emoji_Presentation}\p{Extended_Pictographic}]+$/u, // 纯表情
-  /^[!/\\].+/,                 // 命令/指令消息
-  /^https?:\/\/\S+$/,          // 纯链接
-  /^\[CQ:/,                    // 酷Q 码（OneBot 遗留）
+// ========== 第一层：硬跳过（零成本） ==========
+const SKIP_PATTERNS: RegExp[] = [
+  /^[\s\S]{0,2}$/,                                                     // 太短（≤2字符）
+  /^[哈嗯啊哦呃呵诶呀]+[哈嗯啊哦呃呵诶呀~！。.!?]*$/,                 // 纯语气词
+  /^[\p{Emoji_Presentation}\p{Extended_Pictographic}]+$/u,            // 纯表情
+  /^[!/\\].+/,                                                          // 命令/指令
+  /^https?:\/\/\S+$/,                                                   // 纯链接
+  /^\[CQ:/,                                                             // 酷Q 码
 ];
 
-// ---- 关键词（命中大概率回） ----
-// 名字 / 身份类 —— 被点名了
-const NAME_KEYWORDS = ['爱弥斯', 'aimisi', '爱米斯', '幽灵少女', '电子幽灵'];
-
-// 兴趣 / 人设类 —— 聊到爱弥斯熟悉的东西
-const INTEREST_KEYWORDS = [
-  '海豹', '幽灵', '电子', '魔法少女', 'AI',
-  '老爸', '养父', '冰原', '纸飞机',
-  '音乐', '写歌', 'demo',
-];
-
-// 通用触发 —— 任何机器人/AI 相关
-const GENERAL_KEYWORDS = [
-  '机器人', 'bot', '你在吗', '你是谁', '自我介绍',
-  '在不在', '有没有人', '有没有活人',
-];
-
-// 情感触发 —— 人在情绪里，接一下比较暖
-const EMOTION_PATTERNS = [
-  /[？?]$|什么|怎么|为啥|为什么|如何|哪/,  // 疑问句
-  /好(难过|伤心|emo|烦|累|困|无聊)/,
-  /太(可爱|好笑|搞笑|牛|棒|厉害了)/,
-  /笑死|呜呜|555|啊啊啊|卧槽|我靠/,
-];
-
-// ---- 连续沉默计数（某个群连续几条消息都没接，递增沉默值，提高概率） ----
-const silenceCounter = new Map<string, number>();
-const LAST_SPEAK_TIME = new Map<string, number>();
-
-function getGroupKey(msg: ChatMessage): string {
-  return msg.groupOpenid || msg.guildId || msg.channelId || 'unknown';
-}
-
-function skip(msg: ChatMessage): ShouldReplyResult | null {
-  const content = msg.content.trim();
+function hardSkip(content: string): ShouldReplyResult | null {
+  const c = content.trim();
   for (const p of SKIP_PATTERNS) {
-    if (p.test(content)) {
-      return { reply: false, reason: `skip:matched/${p}` };
-    }
+    if (p.test(c)) return { reply: false, reason: `hard-skip:${p}` };
   }
   return null;
 }
 
-function keywordHit(msg: ChatMessage, persona: Persona | undefined): ShouldReplyResult | null {
-  const content = msg.content.toLowerCase();
+// ========== 第二层：LLM 判定（极简 prompt，1 token 输出） ==========
 
-  // 名字
-  for (const kw of NAME_KEYWORDS) {
-    if (content.includes(kw.toLowerCase())) {
-      return { reply: true, reason: `keyword/name:${kw}` };
-    }
-  }
-  // 如果 persona.name 被提到了
-  if (persona?.name && content.includes(persona.name.toLowerCase())) {
-    return { reply: true, reason: `keyword/persona-name:${persona.name}` };
+const DECIDE_SYSTEM_PROMPT = `你是一个群聊里的AI机器人"{{persona_name}}"，正在观察群里的对话。
+
+你的任务是判断：对于下面这条群消息，"{{persona_name}}" 要不要主动接话？
+
+判定标准（符合任一则接话）：
+- 消息直接或间接提到了你（你的名字、身份、兴趣爱好）
+- 消息在向你提问或寻求回应
+- 消息里有强烈的情绪表达，接话能让气氛更暖
+- 群聊冷了好一会儿，这条消息是个不错的切入机会
+
+不要接话：
+- 消息明显是发给别人的，跟你无关
+- 消息是纯闲聊流水账，没你插话的空间
+- 刚有人 @你回过，紧接着又一条，别太话痨
+
+只输出一个单词：REPLY 或 SKIP。不要解释，不要加别的。`;
+
+/**
+ * 调 LLM 做接话判定
+ * @param provider 当前使用的 LLM provider
+ * @param model 当前 model
+ * @param msg 当前这条消息
+ * @param persona 你的人设（用来注入名字/兴趣等）
+ * @param recentHistory 最近几条群消息（可选，帮助判断上下文是否冷场）
+ */
+export async function shouldReplyLLM(
+  provider: LLMProvider | undefined,
+  modelId: string,
+  msg: ChatMessage,
+  persona?: Persona,
+  recentHistory?: ChatMessage[],
+): Promise<ShouldReplyResult> {
+  // --- 0. provider 不可用 → 退化为必接（不要误杀） ---
+  if (!provider || !provider.apiKey) {
+    return { reply: true, reason: 'fallback:no-llm-configured' };
   }
 
-  // 兴趣
-  for (const kw of INTEREST_KEYWORDS) {
-    if (content.includes(kw.toLowerCase())) {
-      return { reply: true, reason: `keyword/interest:${kw}` };
-    }
+  // --- 1. 硬跳过 ---
+  const hs = hardSkip(msg.content);
+  if (hs) return hs;
+
+  // --- 2. 构建 prompt ---
+  const personaName = persona?.name ?? '机器人';
+  const personaHints = buildPersonaHints(persona);
+
+  let contextBlock = '';
+  if (recentHistory && recentHistory.length > 0) {
+    contextBlock = '\n最近群聊：\n' + recentHistory
+      .map(m => `  [${m.username}] ${m.content.slice(0, 120)}`)
+      .join('\n') + '\n';
   }
 
-  // 通用
-  for (const kw of GENERAL_KEYWORDS) {
-    if (content.includes(kw.toLowerCase())) {
-      return { reply: true, reason: `keyword/general:${kw}` };
-    }
-  }
+  const messages = [
+    {
+      role: 'system' as const,
+      content: DECIDE_SYSTEM_PROMPT.replaceAll('{{persona_name}}', personaName) + personaHints,
+    },
+    {
+      role: 'user' as const,
+      content: `${contextBlock}\n当前消息 [${msg.username}]: ${msg.content}\n\n输出 REPLY 或 SKIP：`,
+    },
+  ];
 
-  return null;
+  // --- 3. 调 LLM，只出 1 token ---
+  const t0 = Date.now();
+  try {
+    const raw = await chat(provider, {
+      model: modelId,
+      messages,
+      max_tokens: 4,       // 4 足够输出 REPLY 或 SKIP，同时省 token
+      temperature: 0.1,     // 判定要稳定，不要随机
+    });
+    const dt = Date.now() - t0;
+
+    const decision = raw.trim().toUpperCase();
+    const isReply = decision.includes('REPLY') && !decision.includes('SKIP');
+
+    const reason = `llm:${isReply ? 'REPLY' : 'SKIP'} (${dt}ms "${raw.trim()}")`;
+    logger.info(`[should-reply-llm] ${isReply ? '✅ REPLY' : '❌ SKIP'} ${reason}: "${msg.content.slice(0, 50)}"`);
+    return { reply: isReply, reason };
+  } catch (err: any) {
+    // LLM 判定失败 → 保守策略：接话（不要漏掉该回的）
+    logger.warn(`[should-reply-llm] LLM 判定失败，默认接话: ${err?.message ?? err}`);
+    return { reply: true, reason: `llm-error:${err?.message ?? 'unknown'}` };
+  }
 }
 
-function emotionHit(msg: ChatMessage): ShouldReplyResult | null {
-  const content = msg.content;
-  for (const p of EMOTION_PATTERNS) {
-    if (p.test(content)) {
-      return { reply: true, reason: `emotion:${p}` };
+/** 从 persona 里摘几个关键信息塞进 system prompt，帮助 LLM 判断"这条消息跟机器人有没有关系" */
+function buildPersonaHints(persona?: Persona): string {
+  if (!persona) return '';
+  const hints: string[] = [];
+  hints.push(`\n\n关于"${persona.name}"的提示（帮你判断是否提到了你）：`);
+
+  if (persona.species) hints.push(`- 身份/种族：${persona.species}`);
+  if (persona.traits) {
+    const t = persona.traits as any;
+    if (typeof t === 'object') {
+      if (t.hobbies?.length) hints.push(`- 爱好：${t.hobbies.slice(0, 5).join('、')}`);
+      if (t.loves?.length) hints.push(`- 喜欢：${t.loves.slice(0, 5).join('、')}`);
     }
   }
-  return null;
+  if (persona.backstory) {
+    const short = persona.backstory.replace(/\s+/g, ' ').slice(0, 100);
+    hints.push(`- 背景：${short}…`);
+  }
+  return hints.join('\n');
 }
 
-function probability(msg: ChatMessage): ShouldReplyResult {
-  const key = getGroupKey(msg);
-  const silence = silenceCounter.get(key) ?? 0;
-
-  // 基础 15%，连续沉默每条 +5%，封顶 60%
-  const rate = Math.min(0.6, 0.15 + silence * 0.05);
-
-  if (Math.random() < rate) {
-    return { reply: true, reason: `probability:${(rate * 100).toFixed(0)}% silence=${silence}` };
-  }
-  return { reply: false, reason: `probability:miss/${(rate * 100).toFixed(0)}% silence=${silence}` };
-}
-
-export function shouldReply(msg: ChatMessage, persona?: Persona): ShouldReplyResult {
-  // === 1. 硬跳过 ===
-  const s = skip(msg);
-  if (s) {
-    logger.debug(`[should-reply] 跳过 ${s.reason}: "${msg.content.slice(0, 30)}"`);
-    return s;
-  }
-
-  // === 2. 关键词 ===
-  const k = keywordHit(msg, persona);
-  if (k) {
-    silenceCounter.set(getGroupKey(msg), 0);
-    logger.info(`[should-reply] ✅ 接 ${k.reason}: "${msg.content.slice(0, 50)}"`);
-    return k;
-  }
-
-  // === 3. 情感 ===
-  const e = emotionHit(msg);
-  if (e) {
-    silenceCounter.set(getGroupKey(msg), 0);
-    logger.info(`[should-reply] ✅ 接 ${e.reason}: "${msg.content.slice(0, 50)}"`);
-    return e;
-  }
-
-  // === 4. 概率 ===
-  const p = probability(msg);
-  if (p.reply) {
-    silenceCounter.set(getGroupKey(msg), 0);
-    logger.info(`[should-reply] ✅ 概率中 ${p.reason}: "${msg.content.slice(0, 50)}"`);
-  } else {
-    silenceCounter.set(getGroupKey(msg), (silenceCounter.get(getGroupKey(msg)) ?? 0) + 1);
-    logger.debug(`[should-reply] ❌ 不接 ${p.reason}: "${msg.content.slice(0, 50)}"`);
-  }
-  return p;
-}
+// 保留函数名向后兼容（engine.ts 里 import 的 shouldReply）
+export const shouldReply = shouldReplyLLM;

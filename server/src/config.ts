@@ -37,6 +37,11 @@ export const schema = z.object({
   mode: z.enum(['local', 'dsh']).default('local'),
   providers: z.array(providerSchema).default([]),
   activeLLM: z.object({ providerId: z.string().default(''), modelId: z.string().default('') }).default({ providerId: '', modelId: '' }),
+  activeEmbedder: z.object({
+    providerId: z.string().default(''),
+    modelId: z.string().default(''),
+    dimension: z.number().default(1536),
+  }).optional(),
   persona: personaSchema.default(personaSchemaDefault()),
   mem0: z.object({
     enabled: z.boolean().default(false),
@@ -141,6 +146,21 @@ export function saveConfig(config: BotConfig, target?: string) {
 /** 从 config 找当前激活的 provider（找不到返回 null） */
 export function getActiveProvider(cfg: BotConfig): LLMProvider | null {
   return cfg.providers.find((p) => p.id === cfg.activeLLM.providerId) ?? cfg.providers[0] ?? null;
+}
+
+/** 从 config 找 embedder provider（优先 activeEmbedder，没配就 fallback 到 activeLLM 同 provider） */
+export function getActiveEmbedderProvider(cfg: BotConfig): { provider: LLMProvider; modelId: string; dimension: number } | null {
+  if (cfg.activeEmbedder) {
+    const p = cfg.providers.find((x) => x.id === cfg.activeEmbedder!.providerId);
+    if (p) return { provider: p, modelId: cfg.activeEmbedder.modelId, dimension: cfg.activeEmbedder.dimension };
+  }
+  // fallback：和 activeLLM 同一个 provider
+  const llmP = getActiveProvider(cfg);
+  if (llmP) {
+    const dimGuess = llmP.baseUrl.includes('deepseek') ? 1024 : 1536;
+    return { provider: llmP, modelId: llmP.models[0]?.id ?? '', dimension: dimGuess };
+  }
+  return null;
 }
 
 export type { LLMProvider, ProviderProtocol, DiscoveredModel };

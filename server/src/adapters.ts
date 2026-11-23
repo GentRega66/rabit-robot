@@ -30,8 +30,8 @@ export class LocalLLMAdapter implements ChatAdapter {
   }
 
   async handle(msg: ChatMessage, ctx: BotContext): Promise<BotReply | null> {
-    if (!msg.atBot) return null;
-
+    // engine 已经做了 shouldReply 判定，adapter 直接处理即可
+    // 不再用 atBot 过滤了
     const llm = this.getActiveLLM();
     if (!llm || !llm.provider.apiKey) {
       logger.warn('[adapter:local] 未配置 LLM provider / model / apiKey');
@@ -107,7 +107,9 @@ export class LocalLLMAdapter implements ChatAdapter {
         );
       }
 
-      return { channelId: msg.channelId, content: answer, replyMessageId: msg.id };
+      // 群消息返回 groupOpenid，频道消息返回 channelId
+      const target = msg.groupOpenid || msg.channelId;
+      return { channelId: target, content: answer, replyMessageId: msg.id };
     } catch (err: any) {
       logger.error(`[adapter:local] 调用 LLM 失败 (provider=${llm.provider.id})`, err?.message ?? err);
       return null;

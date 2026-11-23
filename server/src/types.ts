@@ -42,6 +42,14 @@ export interface ActiveLLM {
   modelId: string;
 }
 
+/** 选择哪个 embedder 干活（可以和 activeLLM 不同 provider） */
+export interface ActiveEmbedder {
+  providerId: string;
+  modelId: string;
+  /** 向量维度（mem0 需要） */
+  dimension: number;
+}
+
 // ================== ChatMessage / BotReply / Adapter ==================
 
 /** 一条聊天消息（从协议层抽象出来） */
@@ -146,6 +154,8 @@ export interface BotConfig {
   providers: LLMProvider[];
   /** 当前干活的 LLM */
   activeLLM: ActiveLLM;
+  /** 当前干活的 embedder（没配就 fallback 到 activeLLM 同 provider） */
+  activeEmbedder?: ActiveEmbedder;
   persona: Persona;
   mem0: Mem0Config;
   dsh: { endpoint: string; secret: string };

@@ -72,7 +72,7 @@ export class QQAdapter {
 
   /**
    * 主动发消息
-   * @param target 子频道 ID / 群 openid
+   * @param target 子频道 ID（频道消息）/ group_openid（QQ 群消息）
    */
   async send(target: string, content: string, replyMessageId?: string) {
     if (!this.client) {
@@ -80,10 +80,16 @@ export class QQAdapter {
       return;
     }
     try {
-      // 先尝试按子频道发
-      await this.client.sendChannelMessage(target, content, replyMessageId);
+      // 先按频道发 → 失败按群发
+      try {
+        await this.client.sendChannelMessage(target, content, replyMessageId);
+        logger.info(`[QQ] ✅ 发送成功（频道）target=${target.slice(0, 8)}…`);
+      } catch {
+        await this.client.sendGroupMessage(target, content, replyMessageId);
+        logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
+      }
     } catch (err) {
-      logger.error('[QQ] 发送消息失败', err);
+      logger.error('[QQ] ❌ 发送消息失败', err);
     }
   }
 

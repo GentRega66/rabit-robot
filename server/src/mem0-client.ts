@@ -12,7 +12,7 @@ import path from 'node:path';
 import { Memory } from 'mem0ai/oss';
 import type { BotConfig } from './types.js';
 import { logger } from './logger.js';
-import { getActiveProvider } from './config.js';
+import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
 
 export interface Mem0Memory {
   id: string;
@@ -35,31 +35,31 @@ export class Mem0Client {
 
   private ensureInit() {
     if (this.memory) return this.memory;
-    const provider = getActiveProvider(this.config);
-    if (!provider) throw new Error('没有配置 LLM provider');
-
-    // embedder 维度按 provider 选
-    // deepseek-embedding-v1=1024, text-embedding-3-small=1536
-    const embedderModel = provider.baseUrl.includes('deepseek')
-      ? 'deepseek-embedding-v1'
-      : 'text-embedding-3-small';
-    const embedderDim = embedderModel.includes('deepseek') ? 1024 : 1536;
+    const llmProvider = getActiveProvider(this.config);
+    const embInfo = getActiveEmbedderProvider(this.config);
+    if (!llmProvider) throw new Error('没有配置 LLM provider');
+    if (!embInfo) throw new Error('没有配置 embedder provider');
 
     this.memory = new (Memory as any)({
       llm: {
         provider: 'openai',
-        config: { apiKey: provider.apiKey, baseURL: provider.baseUrl, model: this.config.activeLLM.modelId },
+        config: { apiKey: llmProvider.apiKey, baseURL: llmProvider.baseUrl, model: this.config.activeLLM.modelId },
       },
       embedder: {
         provider: 'openai',
-        config: { apiKey: provider.apiKey, baseURL: provider.baseUrl, model: embedderModel, dimensions: embedderDim },
+        config: {
+          apiKey: embInfo.provider.apiKey,
+          baseURL: embInfo.provider.baseUrl,
+          model: embInfo.modelId,
+          dimensions: embInfo.dimension,
+        },
       },
       vectorStore: {
         provider: 'memory',
         config: {
           collectionName: 'new-bot-memories',
           dbPath: path.join(this.dataDir, 'vectors.db'),
-          dimension: embedderDim,
+          dimension: embInfo.dimension,
         },
       },
       historyStore: {
@@ -67,7 +67,9 @@ export class Mem0Client {
         config: { historyDbPath: path.join(this.dataDir, 'history.db') },
       },
     });
-    logger.info(`[mem0] local engine ready at ${this.dataDir}`);
+    logger.info(
+      `[mem0] local engine ready — LLM=${llmProvider.id}:${this.config.activeLLM.modelId}, embedder=${embInfo.provider.id}:${embInfo.modelId}(${embInfo.dimension}dim)`
+    );
     return this.memory;
   }
 
