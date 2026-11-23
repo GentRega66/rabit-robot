@@ -24,6 +24,26 @@ dsh:
   endpoint: "https://your-dsh.example.com/qq/webhook"
   secret: ""                  # 可选签名
 
+# 内心生活：日记 / 自我进化 / 核心记忆（都存本地 data 目录）
+inner:
+  enabled: true
+  diary: true                 # 强烈情绪时写带锁日记（不会在聊天里提）
+  evolution: true             # 自我进化草稿箱，需主人在控制台批准才生效
+  coreMemory: true            # 核心记忆索引（≤30 字/条）
+  subconscious: true          # 凌晨把没消化的群聊沉淀成「潜意识」记忆
+  reflectIntervalMinutes: 5   # 同一会话两次反思的最小间隔
+  maxCoreMemories: 200        # 核心记忆上限，满了先淘汰情绪最低的
+  modelId: ""                 # 反思用的模型，留空 = 跟主模型
+
+# 识图（可选）：用视觉模型把图片转成文字描述，视觉 token 较贵，默认关闭
+vision:
+  enabled: false
+  mode: caption               # native = 图片直传主模型（更准，需多模态）；caption = 先转述再发送
+  providerId: ""              # 仅 caption 模式；留空 = 跟随 activeLLM 的 provider
+  modelId: ""                 # 仅 caption 模式；如 qwen-vl-max / glm-4v-flash
+  maxImages: 1                # 每条消息最多识几张（1-4）
+  prompt: "详细描述这张图片（中文），按顺序说明：1) 画面主体是什么、在做什么；2) 场景或风格；3) 图中所有可见文字，原样抄写，不要漏；4) 如果是表情包，说明它的情绪和梗；5) 如果是截图，说明是什么界面、显示了哪些关键信息。只描述看得见的内容，不要编造，也不要闲聊。"
+
 plugins:
   dir: "./plugins"
   enable:

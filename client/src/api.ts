@@ -98,6 +98,60 @@ export interface ProactiveConfig {
   maxPerDay: number;
 }
 
+export interface VisionConfig {
+  enabled: boolean;
+  mode: 'caption' | 'native';
+  providerId: string;
+  modelId: string;
+  maxImages: number;
+  prompt: string;
+}
+
+export interface InnerConfig {
+  enabled: boolean;
+  diary: boolean;
+  evolution: boolean;
+  coreMemory: boolean;
+  subconscious: boolean;
+  reflectIntervalMinutes: number;
+  maxCoreMemories: number;
+  modelId: string;
+  readerIds: string[];
+}
+
+export interface DiaryEntry {
+  id: string;
+  at: number;
+  sessionKey?: string;
+  trigger: string;
+  feeling: string;
+  reflection: string;
+  takeaway: string;
+  mood?: string;
+  secret?: boolean;
+}
+
+export interface EvolutionNote {
+  id: string;
+  at: number;
+  sessionKey?: string;
+  trait: string;
+  from: string;
+  to: string;
+  reason: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  decidedAt?: number;
+}
+
+export interface CoreMemory {
+  id: string;
+  at: number;
+  text: string;
+  emotion: number;
+  tags?: string[];
+  source?: 'chat' | 'subconscious' | 'manual';
+}
+
 export interface BotConfig {
   server: { port: number; host: string };
   qq: { appId: string; appSecret: string; sandbox: boolean };
@@ -108,6 +162,8 @@ export interface BotConfig {
   mem0: Mem0Config;
   mood: MoodConfig;
   proactive: ProactiveConfig;
+  vision: VisionConfig;
+  inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
   dshPlugins: { enabled: boolean; dir: string; packages: string[] };

@@ -61,9 +61,17 @@ export interface ChatMessage {
   userId: string;
   username: string;
   content: string;
+  /** 消息里带的图片（QQ attachments），识图后会把描述拼进 content */
+  images?: ChatImage[];
   timestamp: number;
   atBot: boolean;         // 是否 @机器人（主动触发）
   raw?: unknown;
+}
+
+export interface ChatImage {
+  /** QQ 给的图片直链（可能以 // 开头） */
+  url: string;
+  contentType?: string;
 }
 
 export interface BotReply {
@@ -200,6 +208,92 @@ export interface ProactiveConfig {
   maxPerDay: number;
 }
 
+// ================== 识图 ==================
+export interface VisionConfig {
+  /** 是否识图（视觉 token 贵，默认关） */
+  enabled: boolean;
+  /**
+   * native = 图片直接随主模型请求发出（最准，要求主模型多模态且 openai-chat 协议）
+   * caption = 先用视觉模型转成文字描述再注入（兼容纯文本主模型）
+   */
+  mode: 'caption' | 'native';
+  /** 用哪个 provider 识图，空 = 跟 activeLLM 同一个 */
+  providerId: string;
+  /** 视觉模型 id，如 qwen-vl-max / glm-4v / gpt-4o-mini；空 = 跟主模型 */
+  modelId: string;
+  /** 一条消息最多识几张图（1-4） */
+  maxImages: number;
+  /** 识图提示词 */
+  prompt: string;
+}
+
+// ================== 内心生活（日记 / 自我进化 / 核心记忆） ==================
+export interface DiaryEntry {
+  id: string;
+  at: number;
+  /** 哪个会话（群/私聊）触发的，可空（潜意识） */
+  sessionKey?: string;
+  /** 触发：发生了什么、谁、原话 */
+  trigger: string;
+  /** 当时的判断 / 心里话 */
+  feeling: string;
+  /** 事后回看的复盘 */
+  reflection: string;
+  /** 「以后遇到 X 我会 Y」 */
+  takeaway: string;
+  /** 心情标签 */
+  mood?: string;
+  /** 私密标记（默认只有她自己知道） */
+  secret?: boolean;
+}
+
+export interface EvolutionNote {
+  id: string;
+  at: number;
+  sessionKey?: string;
+  /** 性格维度，如「嘴硬程度」 */
+  trait: string;
+  /** 原来的样子 */
+  from: string;
+  /** 想改成什么 */
+  to: string;
+  /** 为什么（不超过 300 字） */
+  reason: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  decidedAt?: number;
+}
+
+export interface CoreMemory {
+  id: string;
+  at: number;
+  /** 不超过 30 字的一句话钩子 */
+  text: string;
+  /** 情绪强度 1-5 */
+  emotion: number;
+  tags?: string[];
+  source?: 'chat' | 'subconscious' | 'manual';
+}
+
+export interface InnerConfig {
+  enabled: boolean;
+  /** 写带锁日记 */
+  diary: boolean;
+  /** 自我进化草稿箱（需主人批准才生效） */
+  evolution: boolean;
+  /** 核心记忆索引 */
+  coreMemory: boolean;
+  /** 夜里自动沉淀「潜意识」记忆 */
+  subconscious: boolean;
+  /** 同一会话两次反思的最小间隔（分钟） */
+  reflectIntervalMinutes: number;
+  /** 核心记忆上限，满了先淘汰情绪强度最低的 */
+  maxCoreMemories: number;
+  /** 反思用的模型，空 = 跟主模型 */
+  modelId: string;
+  /** 允许在群里翻日记的 QQ openid（私聊默认可用；留空 = 群里谁都不能看） */
+  readerIds: string[];
+}
+
 // ================== 全量配置 ==================
 export interface BotConfig {
   server: { port: number; host: string };
@@ -215,6 +309,8 @@ export interface BotConfig {
   mem0: Mem0Config;
   mood: MoodConfig;
   proactive: ProactiveConfig;
+  vision: VisionConfig;
+  inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
   dshPlugins: { enabled: boolean; dir: string; packages: string[] };

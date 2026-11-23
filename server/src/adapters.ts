@@ -8,6 +8,8 @@ import { normalizePersona } from './persona.js';
 import { GroupStore } from './group-store.js';
 import { Mem0Client } from './mem0-client.js';
 import type { MoodStore } from './mood.js';
+import { describeImages, imageToDataUrl } from './vision.js';
+import type { InnerLife } from './inner-life.js';
 
 /**
  * 本地 LLM 适配器：直接把消息发给当前激活的 Provider（多协议自适应）
@@ -22,6 +24,7 @@ export class LocalLLMAdapter implements ChatAdapter {
     private groupStore?: GroupStore,
     private mem0?: Mem0Client,
     private mood?: MoodStore,
+    private inner?: InnerLife,
   ) {}
 
   private getActiveLLM(): { provider: LLMProvider; modelId: string } | null {
@@ -30,6 +33,26 @@ export class LocalLLMAdapter implements ChatAdapter {
     const modelId = this.config.activeLLM.modelId || provider.models[0]?.id;
     if (!modelId) return null;
     return { provider, modelId };
+  }
+
+  /** native 模式：把消息里的图片下载成 data URL，随本次请求一起发给主模型 */
+  private async buildNativeImageParts(msg: ChatMessage): Promise<any[]> {
+    const v = this.config.vision;
+    if (!v?.enabled || v.mode !== 'native' || !msg.images?.length) return [];
+    if (this.getActiveLLM()?.provider.protocol !== 'openai-chat') {
+      logger.warn('[adapter:local] 当前协议不支持图片直传，请把识图模式改成「转述」');
+      return [];
+    }
+    const parts: any[] = [];
+    for (const img of msg.images.slice(0, Math.max(1, v.maxImages))) {
+      try {
+        const url = await imageToDataUrl(img.url);
+        parts.push({ type: 'image_url', image_url: { url } });
+      } catch (e: any) {
+        logger.warn('[adapter:local] 图片下载失败，跳过这张', e?.message ?? e);
+      }
+    }
+    return parts;
   }
 
   async handle(msg: ChatMessage, ctx: BotContext, recent: TranscriptLine[] = []): Promise<BotReply | null> {
@@ -62,7 +85,6 @@ export class LocalLLMAdapter implements ChatAdapter {
     // 会话（群聊里给每条消息带上说话人，否则模型分不清是谁说的）
     const userContent = isGroupChat ? `${speaker}：${msg.content}` : msg.content;
     const session = this.history.get(key) ?? [];
-    session.push({ role: 'user', content: userContent });
 
     // ===== 1. 人格 =====
     const persona = profile?.personaOverride ?? normalizePersona(this.config.persona as any);
@@ -91,6 +113,10 @@ export class LocalLLMAdapter implements ChatAdapter {
     // ===== 4. 当前情绪状态 =====
     const moodBlock = this.mood?.compilePrompt(key, displayName, msg.userId) ?? '';
     if (moodBlock) systemPrompt = `${systemPrompt}\n\n${moodBlock}`;
+
+    // ===== 4.1 核心记忆 + 相关日记 + 已批准的性格调整 =====
+    const innerBlock = this.inner?.recall(msg.content, key) ?? '';
+    if (innerBlock) systemPrompt = `${systemPrompt}\n\n${innerBlock}`;
 
     // ===== 4.5 群聊里区分不同的人 + 最近的聊天上下文 =====
     if (isGroupChat) {
@@ -123,26 +149,49 @@ ${lines}`;
     // ===== 5. 调 LLM =====
     try {
       logger.info(`[adapter:local] → ${msg.username} @ ${llm.provider.id} / ${llm.modelId}${dshTools.length ? ` (tools=${dshTools.length})` : ''}`);
-      const messages = [
-        { role: 'system' as const, content: systemPrompt },
-        ...session,
-      ];
-      const raw = dshTools.length
-        ? await chatWithTools(
-          llm.provider,
-          { model: llm.modelId, messages, max_tokens: 400, temperature: 0.95 },
-          dshTools,
-          (name, args) => ctx.dshTools!.call(name, args),
-        )
-        : await chat(llm.provider, {
-          model: llm.modelId,
-          messages,
-          max_tokens: 120,
-          temperature: 0.95,
-        });
+
+      // 图片直传（native）：原图跟着这一次请求一起发给主模型，比"先转述再读文字"准得多
+      const nativeParts = await this.buildNativeImageParts(msg);
+      const userMessage: any = nativeParts.length
+        ? { role: 'user', content: [{ type: 'text', text: userContent || '（发了张图片）' }, ...nativeParts] }
+        : { role: 'user', content: userContent };
+
+      const callLLM = (msgs: any[]) =>
+        dshTools.length
+          ? chatWithTools(
+            llm.provider,
+            { model: llm.modelId, messages: msgs, max_tokens: 400, temperature: 0.95 },
+            dshTools,
+            (name, args) => ctx.dshTools!.call(name, args),
+          )
+          : chat(llm.provider, { model: llm.modelId, messages: msgs, max_tokens: 120, temperature: 0.95 });
+
+      let raw: string;
+      try {
+        raw = await callLLM([
+          { role: 'system', content: systemPrompt },
+          ...session,
+          userMessage,
+        ]);
+      } catch (e: any) {
+        if (!nativeParts.length) throw e;
+        // 主模型不支持多模态时退回「图片转述」，保证还能回话
+        logger.warn(`[adapter:local] 图片直传失败（${String(e?.message ?? e).slice(0, 80)}），退回图片转述`);
+        const descs = await describeImages(this.config, msg.images);
+        const text = `${userContent} ${descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')}`.trim();
+        raw = await callLLM([
+          { role: 'system', content: systemPrompt },
+          ...session,
+          { role: 'user', content: text },
+        ]);
+      }
       const answer = sanitizeReply(raw);
 
       if (!answer) return null;
+      session.push({
+        role: 'user',
+        content: nativeParts.length ? `${userContent} [图片×${nativeParts.length}]`.trim() : userContent,
+      });
       session.push({ role: 'assistant', content: answer });
       while (session.length > this.maxTurns * 2) session.shift();
       this.history.set(key, session);

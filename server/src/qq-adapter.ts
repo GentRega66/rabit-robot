@@ -1,5 +1,5 @@
 import { QQClient, EV } from './qq-client.js';
-import type { BotConfig, ChatMessage } from './types.js';
+import type { BotConfig, ChatImage, ChatMessage } from './types.js';
 import { logger } from './logger.js';
 
 /**
@@ -140,18 +140,36 @@ export class QQAdapter {
         userId,
         username,
         content: this.cleanContent(raw.content ?? '', raw),
+        images: this.extractImages(raw),
         timestamp: raw.timestamp ? new Date(raw.timestamp).getTime() : Date.now(),
         atBot,
         raw,
       };
       logger.info(
         `[QQ] ${kind === 'dm' ? '私聊' : kind === 'group' ? (atBot ? '群@' : '群消息') : '频道@'} ` +
-        `来自 ${msg.username}: ${msg.content.slice(0, 80)}`,
+        `来自 ${msg.username}: ${msg.content.slice(0, 80)}` +
+        (msg.images?.length ? ` [+${msg.images.length} 张图]` : ''),
       );
       this.listeners.onMessage(msg);
     } catch (err) {
       logger.error('[QQ] 解析消息失败', err);
     }
+  }
+
+  /** 从事件里挑出图片附件（QQ 群的 attachments[].content_type = image/*） */
+  private extractImages(raw: any): ChatImage[] | undefined {
+    const list = Array.isArray(raw.attachments) ? raw.attachments : [];
+    const images = list
+      .map((a: any) => ({
+        url: String(a?.url ?? a?.proxy_url ?? ''),
+        contentType: String(a?.content_type ?? ''),
+      }))
+      .filter(
+        (x: ChatImage) =>
+          !!x.url &&
+          (x.contentType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)(\?|$)/i.test(x.url)),
+      );
+    return images.length ? images : undefined;
   }
 
   /**

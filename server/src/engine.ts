@@ -11,9 +11,14 @@ import { MoodStore } from './mood.js';
 import { ProactiveChatter } from './proactive.js';
 import { compilePersona } from './persona-compiler.js';
 import { shouldReplyLLM } from './should-reply.js';
+import { describeImages } from './vision.js';
 import { getActiveProvider } from './config.js';
 import { BUILTIN_PLUGIN_DIR } from './paths.js';
 import { DshToolBridge } from './dsh-bridge.js';
+import { DiaryStore } from './diary.js';
+import { EvolutionStore } from './evolution.js';
+import { CoreMemoryStore } from './core-memory.js';
+import { InnerLife } from './inner-life.js';
 import { logger } from './logger.js';
 
 /**
@@ -33,27 +38,47 @@ export class NewBotEngine {
   private groupDigest!: GroupDigest;
   /** DeepSeek Harness 工具插件桥接 */
   public dshTools?: DshToolBridge;
+  /** 日记 / 自我进化 / 核心记忆 */
+  public diary!: DiaryStore;
+  public evolution!: EvolutionStore;
+  public coreMemory!: CoreMemoryStore;
+  public inner!: InnerLife;
   /** 每个会话最近 20 条消息（包含机器人没接的话），用于理解上下文 */
   private transcripts = new Map<string, TranscriptLine[]>();
+  /** 记忆整理缓冲：攒够几句再抽事实，避免单句丢上下文 */
+  private memBatch = new Map<string, {
+    lines: string[];
+    scope: { userId?: string; agentId?: string };
+    timer?: NodeJS.Timeout;
+  }>();
 
   constructor(private config: BotConfig) {}
 
   async start() {
     logger.info('🐰 Rabbit Robot 启动中…');
 
-    // 1. 初始化 Mem0 / 情绪状态机
+    // 1. 初始化 Mem0 / 情绪状态机 / 内心生活
     this.mem0 = new Mem0Client(this.config);
     this.mood = new MoodStore(this.config);
+    this.diary = new DiaryStore();
+    this.evolution = new EvolutionStore();
+    this.coreMemory = new CoreMemoryStore(this.config.inner?.maxCoreMemories ?? 200);
+    this.inner = new InnerLife(this.config, {
+      diary: this.diary,
+      evolution: this.evolution,
+      coreMemory: this.coreMemory,
+      transcripts: () => this.transcripts,
+    });
     this.groupDigest = new GroupDigest(
       this.groupStore,
       () => this.config,
       (key) => this.transcripts.get(key) ?? [],
     );
 
-    // 2. 选择适配器（注入 groupStore + mem0 + mood）
+    // 2. 选择适配器（注入 groupStore + mem0 + mood + 内心）
     this.adapter = this.config.mode === 'dsh'
       ? new DSHAdapter(this.config, this.groupStore)
-      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood);
+      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner);
     logger.info(`[engine] run mode = ${this.config.mode}, adapter = ${this.adapter.name}`);
 
     // 3. 构造上下文
@@ -87,6 +112,7 @@ export class NewBotEngine {
       buildSystemPrompt: (key, transcript) => this.buildProactivePrompt(key, transcript),
     });
     this.proactive.start();
+    this.inner.start();
 
     logger.info('✨ Rabbit Robot 就绪，等消息进来啦～');
   }
@@ -116,7 +142,10 @@ export class NewBotEngine {
   }
 
   async stop() {
+    // 退出前把没整理的记忆写掉，避免重启丢最后几句
+    await this.flushAllMemory();
     this.proactive?.stop();
+    this.inner?.stop();
     await this.plugins.destroyAll();
     await this.qq?.stop();
     logger.info('🛑 Rabbit Robot 已停止');
@@ -126,6 +155,7 @@ export class NewBotEngine {
     this.config = next;
     this.mem0 = new Mem0Client(next);
     this.mood.setConfig(next);
+    this.inner?.setConfig(next);
     await this.plugins.destroyAll();
     const builtinDir = BUILTIN_PLUGIN_DIR;
     const externalDir = path.resolve(next.plugins.dir);
@@ -134,7 +164,7 @@ export class NewBotEngine {
 
     this.adapter = next.mode === 'dsh'
       ? new DSHAdapter(next, this.groupStore)
-      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood);
+      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner);
 
     this.proactive.stop();
     this.proactive.start();
@@ -173,6 +203,27 @@ export class NewBotEngine {
       }
     }
 
+    // ===== 1.5 识图：把图片转成文字描述拼进正文 =====
+    // 视觉 token 比文本贵，config.vision.enabled 才走视觉模型；
+    // 关闭时只留一个占位，至少让模型知道"对方发过图"。
+    if (msg.images?.length) {
+      const v = this.config.vision;
+      if (v?.enabled && v.mode === 'native') {
+        // 图片直传：原图交给 adapter 随主模型请求发出（最准），这里只补个占位文本
+        if (!msg.content.trim()) msg.content = '（发了一张图片）';
+      } else {
+        const descs = await describeImages(this.config, msg.images);
+        const block = descs.length
+          ? descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')
+          : '（发了一张图片）';
+        msg.content = `${msg.content} ${block}`.trim();
+        msg.images = undefined; // 已消化，后续流程只看 content
+      }
+    }
+
+    // ===== 1.6 日记命令：/read note [关键词]（日记只在聊天里看，控制台不直接展示） =====
+    if (await this.handleDiaryCommand(msg)) return;
+
     // 情绪状态机：默默读空气（异步判定情绪，不阻塞回复）
     if (key) this.mood?.observe(key, msg);
     // 主动搭话：记录活跃时间和最近的聊天上下文
@@ -192,16 +243,11 @@ export class NewBotEngine {
       this.groupDigest.observe(key);
     }
 
-    // ===== 2. 被动阅读：不被 @ 的消息也进 Mem0 =====
-    // 机器人虽然只在被 @ 时说话，但默默"看"到群里所有对话，抽事实建长期记忆
-    // 被 @ 的消息留给 adapter 存完整 user+assistant 对话对（质量更高）
-    if (!msg.atBot && this.mem0?.enabled && this.config.mem0.autoStore) {
-      const content = msg.groupOpenid ? `${msg.username}：${msg.content}` : msg.content;
-      void this.mem0.storeMessages(
-        [{ role: 'user', content }],
-        { userId: msg.userId, agentId: msg.groupOpenid ? key : msg.guildId || undefined },
-      );
-    }
+    // ===== 2. 被动阅读：所有消息都进记忆，按会话攒几句再一起整理 =====
+    // 单句直接抽取容易丢上下文（前几句没进记忆，回头就召回不到），
+    // 所以这里只入缓冲，攒够 8 句或静默 3 分钟再交给 Mem0 抽事实。
+    // 被 @ 的消息另外还会由 adapter 存一对完整问答（质量更高）。
+    this.noteUserForMemory(key, msg);
 
     // ===== 3. 插件优先（插件拦截了就不再走默认管线） =====
     const hit = await this.plugins.dispatch(msg, this.ctx);
@@ -238,7 +284,112 @@ export class NewBotEngine {
     if (reply) {
       await this.sendReply(reply);
       this.proactive?.noteBotReply(key);
+      this.noteBotForMemory(key, reply.content);
+      // 内心生活：反思这轮对话，决定要不要写日记 / 进化草稿 / 核心记忆（异步，不阻塞）
+      this.inner?.observeExchange(key || 'dm', msg, reply.content);
     }
+  }
+
+  /**
+   * 聊天里的日记命令：/read note [关键词]
+   * 私聊默认可用；群里需要在 config.inner.readerIds 里登记 QQ openid。
+   */
+  private async handleDiaryCommand(msg: ChatMessage): Promise<boolean> {
+    const m = /^\/read\s+note(?:\s+([\s\S]*))?$/i.exec(msg.content.trim());
+    if (!m) return false;
+
+    const target = msg.groupOpenid || msg.channelId;
+    const reply = (content: string) =>
+      this.sendReply({ channelId: target, content, replyMessageId: msg.id });
+
+    const isPrivate = !msg.groupOpenid && !msg.guildId;
+    const allowed = isPrivate || (this.config.inner?.readerIds ?? []).includes(msg.userId);
+    if (!allowed) {
+      await reply('这本日记是带锁的，只有主人能翻哦。');
+      return true;
+    }
+    if (this.config.inner?.diary === false) {
+      await reply('日记本现在锁起来了（功能没开）。');
+      return true;
+    }
+
+    const q = (m[1] ?? '').trim();
+    const entries = q ? this.diary.search(q, 3) : this.diary.list(3);
+    if (!entries.length) {
+      await reply(q ? `没找到和「${q}」有关的日记…` : '日记本还是空的，等遇到值得记的事才会写。');
+      return true;
+    }
+
+    const body = entries
+      .map((e) => {
+        const day = new Date(e.at).toLocaleDateString('zh-CN');
+        const lines = [`【${day}】${e.trigger}`];
+        if (e.feeling) lines.push(`当时：${e.feeling}`);
+        if (e.takeaway) lines.push(`→ ${e.takeaway}`);
+        return lines.join('\n');
+      })
+      .join('\n\n');
+    await reply(body);
+    return true;
+  }
+
+  /** 把一条用户消息放进记忆缓冲（命令、空消息不进） */
+  private noteUserForMemory(key: string, msg: ChatMessage) {
+    if (!key || !this.mem0?.enabled || !this.config.mem0.autoStore) return;
+    const text = msg.content.trim();
+    if (!text || text.startsWith('/')) return;
+    const line = (msg.groupOpenid ? `${msg.username}：` : '') + text.slice(0, 300);
+    this.pushMemoryLine(key, line, msg.groupOpenid ? { agentId: key } : { userId: msg.userId });
+  }
+
+  /** 她自己说的话也入缓冲，这样"她说过什么"也能被整理出来 */
+  private noteBotForMemory(key: string, reply: string) {
+    if (!key || !this.mem0?.enabled || !this.config.mem0.autoStore) return;
+    const batch = this.memBatch.get(key);
+    if (!batch) return;
+    const text = reply.trim();
+    if (text) this.pushMemoryLine(key, `她：${text.slice(0, 300)}`, batch.scope);
+  }
+
+  private pushMemoryLine(key: string, line: string, scope: { userId?: string; agentId?: string }) {
+    let batch = this.memBatch.get(key);
+    if (!batch) {
+      batch = { lines: [], scope };
+      this.memBatch.set(key, batch);
+    }
+    batch.lines.push(line);
+    if (batch.lines.length >= 8) {
+      void this.flushMemory(key);
+      return;
+    }
+    if (!batch.timer) {
+      batch.timer = setTimeout(() => { void this.flushMemory(key); }, 3 * 60_000);
+      batch.timer.unref?.();
+    }
+  }
+
+  /** 把一个会话攒下的对话一起交给 Mem0 抽事实（批量比单句准得多） */
+  private async flushMemory(key: string) {
+    const batch = this.memBatch.get(key);
+    if (!batch) return;
+    this.memBatch.delete(key);
+    if (batch.timer) clearTimeout(batch.timer);
+    if (!batch.lines.length || !this.mem0) return;
+    try {
+      const n = await this.mem0.storeMessages(
+        [{ role: 'user', content: batch.lines.join('\n') }],
+        batch.scope,
+      );
+      if (n > 0) logger.debug(`[engine] 记忆整理完成 ${n} 条（${key.slice(0, 8)}…）`);
+    } catch (e: any) {
+      logger.warn('[engine] 记忆整理失败', e?.message ?? e);
+    }
+  }
+
+  private async flushAllMemory() {
+    const jobs = [...this.memBatch.keys()].map((k) => this.flushMemory(k));
+    // 退出时别被记忆整理卡住太久
+    await Promise.race([Promise.all(jobs), new Promise((r) => setTimeout(r, 3000))]);
   }
 
   private async sendReply(reply: BotReply): Promise<boolean> {

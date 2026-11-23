@@ -272,6 +272,66 @@ app.post('/api/groups/:guildId/digest', async (req, res) => {
   }
 });
 
+// ---------- 内心生活：日记 / 自我进化 / 核心记忆 ----------
+app.get('/api/inner/diary', (req, res) => {
+  res.json(engine.diary.list(Number(req.query.limit) || 100));
+});
+
+app.get('/api/inner/diary/search', (req, res) => {
+  const q = String(req.query.q ?? '');
+  res.json(engine.diary.search(q, Number(req.query.limit) || 20));
+});
+
+app.post('/api/inner/diary', (req, res) => {
+  const b = req.body ?? {};
+  if (!String(b.trigger ?? '').trim()) return res.status(400).json({ ok: false, error: '缺少触发内容' });
+  const entry = engine.diary.add({
+    trigger: String(b.trigger).slice(0, 400),
+    feeling: String(b.feeling ?? '').slice(0, 400),
+    reflection: String(b.reflection ?? '').slice(0, 400),
+    takeaway: String(b.takeaway ?? '').slice(0, 200),
+    mood: b.mood ? String(b.mood).slice(0, 20) : undefined,
+    secret: b.secret !== false,
+  });
+  res.json({ ok: true, data: entry });
+});
+
+app.delete('/api/inner/diary/:id', (req, res) => {
+  res.json({ ok: engine.diary.remove(req.params.id) });
+});
+
+app.get('/api/inner/evolution', (_req, res) => {
+  res.json(engine.evolution.list(200));
+});
+
+app.post('/api/inner/evolution/:id/decide', (req, res) => {
+  const status = req.body?.status;
+  if (status !== 'accepted' && status !== 'rejected') {
+    return res.status(400).json({ ok: false, error: 'status 只能是 accepted / rejected' });
+  }
+  const note = engine.evolution.decide(req.params.id, status);
+  if (!note) return res.status(404).json({ ok: false, error: '未找到该草稿' });
+  res.json({ ok: true, data: note });
+});
+
+app.get('/api/inner/memories', (req, res) => {
+  res.json(engine.coreMemory.list(Number(req.query.limit) || 200));
+});
+
+app.post('/api/inner/memories', (req, res) => {
+  const b = req.body ?? {};
+  const item = engine.coreMemory.add({
+    text: String(b.text ?? ''),
+    emotion: Number(b.emotion) || 3,
+    source: 'manual',
+  });
+  res.json({ ok: !!item, data: item });
+});
+
+app.delete('/api/inner/memories/:id', (req, res) => {
+  res.json({ ok: engine.coreMemory.remove(req.params.id) });
+});
+
 // ---------- 记忆管理 ----------
 app.get('/api/mem0/ping', async (_req, res) => {
   res.json(await engine.mem0.ping());

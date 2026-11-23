@@ -82,13 +82,32 @@ const emptyConfig: BotConfig = {
     probability: 0.25,
     maxPerDay: 3,
   },
+  vision: {
+    enabled: false,
+    mode: 'caption' as const,
+    providerId: '',
+    modelId: '',
+    maxImages: 1,
+    prompt: '详细描述这张图片（中文），按顺序说明：1) 画面主体是什么、在做什么；2) 场景或风格；3) 图中所有可见文字，原样抄写，不要漏；4) 如果是表情包，说明它的情绪和梗；5) 如果是截图，说明是什么界面、显示了哪些关键信息。只描述看得见的内容，不要编造，也不要闲聊。',
+  },
+  inner: {
+    enabled: true,
+    diary: true,
+    evolution: true,
+    coreMemory: true,
+    subconscious: true,
+    reflectIntervalMinutes: 5,
+    maxCoreMemories: 200,
+    modelId: '',
+    readerIds: [],
+  },
   persona: structuredClone(defaultPersona),
   dsh: { endpoint: '', secret: '' },
   plugins: { dir: './plugins', enable: ['echo', 'help'] },
   dshPlugins: { enabled: false, dir: './dsh-plugins', packages: [] },
 };
 
-type TabId = 'mode' | 'qq' | 'llm' | 'persona' | 'mem0' | 'interact' | 'dsh' | 'plugins' | 'advanced';
+type TabId = 'mode' | 'qq' | 'llm' | 'vision' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'advanced';
 
 interface DshToolStatus {
   enabled: boolean;
@@ -104,9 +123,11 @@ const TABS: { id: TabId; label: string; icon: string; hint: (c: BotConfig) => st
     const p = c.providers.find((x) => x.id === c.activeLLM.providerId);
     return p ? `${p.name} · ${c.activeLLM.modelId || '未选'}` : '未配置';
   }},
+  { id: 'vision',   label: '识图',     icon: '👁', hint: (c) => (c.vision.enabled ? (c.vision.mode === 'native' ? '图片直传' : (c.vision.modelId || '跟随主模型')) : '未启用') },
   { id: 'persona',  label: '人格',     icon: '🪄', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
   { id: 'mem0',     label: '记忆',     icon: '🧠', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
   { id: 'interact', label: '互动',     icon: '💗', hint: (c) => `情绪${c.mood.enabled ? '开' : '关'} · 主动搭话${c.proactive.enabled ? '开' : '关'}` },
+  { id: 'inner',    label: '内心',     icon: '📖', hint: (c) => (c.inner.enabled ? `日记${c.inner.diary ? '开' : '关'} · 进化${c.inner.evolution ? '开' : '关'}` : '未启用') },
   { id: 'dsh',      label: 'DSH 转发', icon: '🌐', hint: (c) => (c.mode === 'dsh' ? (c.dsh.endpoint ? '已填写' : '未填写') : '—') },
   { id: 'plugins',  label: '插件',     icon: '🧩', hint: (c) => `${c.plugins.enable.length} 个启用` },
   { id: 'advanced', label: '高级',     icon: '⚙️', hint: () => '监听端口等' },
@@ -163,6 +184,10 @@ export default function Config() {
     setCfg((c) => ({ ...c, mood: { ...c.mood, [k]: v } }));
   const setProactive = <K extends keyof BotConfig['proactive']>(k: K, v: BotConfig['proactive'][K]) =>
     setCfg((c) => ({ ...c, proactive: { ...c.proactive, [k]: v } }));
+  const setVision = <K extends keyof BotConfig['vision']>(k: K, v: BotConfig['vision'][K]) =>
+    setCfg((c) => ({ ...c, vision: { ...c.vision, [k]: v } }));
+  const setInner = <K extends keyof BotConfig['inner']>(k: K, v: BotConfig['inner'][K]) =>
+    setCfg((c) => ({ ...c, inner: { ...c.inner, [k]: v } }));
 
   /** 更新某个 provider 的某个字段 */
   const updateProvider = (id: string, patch: Partial<LLMProvider>) =>
@@ -426,6 +451,7 @@ export default function Config() {
             onAutoSave={autoSaveSkipValidation}
           />
         )}
+        {active === 'vision' && <VisionTab cfg={cfg} setVision={setVision} />}
         {active === 'persona' && (
           <PersonaTab
             cfg={cfg.persona}
@@ -436,6 +462,7 @@ export default function Config() {
         {active === 'interact' && (
           <InteractTab cfg={cfg} setMood={setMood} setProactive={setProactive} />
         )}
+        {active === 'inner' && <InnerConfigTab cfg={cfg} setInner={setInner} />}
         {active === 'dsh' && <DSHTab cfg={cfg} setDSH={setDSH} err={errors} test={testResult.dsh} onTest={testDSH} />}
         {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} setDshPlugins={setDshPlugins} onAdd={addPlugin} />}
         {active === 'advanced' && <AdvancedTab cfg={cfg} setServer={setServer} err={errors} />}
@@ -1301,6 +1328,221 @@ function InteractTab({
   );
 }
 
+function InnerConfigTab({
+  cfg, setInner,
+}: {
+  cfg: BotConfig;
+  setInner: <K extends keyof BotConfig['inner']>(k: K, v: BotConfig['inner'][K]) => void;
+}) {
+  const inner = cfg.inner;
+  return (
+    <div className="space-y-6">
+      <Card title="📖 日记（带锁）">
+        <p className="text-sm text-ink-800/60 mb-4">
+          不是每天写。只有发生让她特别开心、委屈、无奈，或者关于你的重要时刻，才会记一篇（触发 / 当时的判断 / 复盘 / 以后怎么做）。
+          聊天里她不会提这件事。
+        </p>
+        <Checkbox label="启用日记" checked={inner.diary} onChange={(v) => setInner('diary', v)} />
+
+        <div className="grid md:grid-cols-2 gap-4 mt-5">
+          <Field label="群里可查看日记的 QQ 号" hint="多个用逗号分隔；私聊默认可用，留空 = 群里谁都看不了">
+            <input
+              className="input"
+              placeholder="例如 06943E7206, 12345678"
+              value={inner.readerIds.join(', ')}
+              onChange={(e) =>
+                setInner(
+                  'readerIds',
+                  e.target.value
+                    .split(/[,，\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                )
+              }
+            />
+          </Field>
+        </div>
+
+        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          查看方式只有一种：在聊天里发 <code className="bg-white/70 px-1 rounded">/read note</code>（可加关键词，如
+          <code className="bg-white/70 px-1 rounded">/read note 白切鸡</code>）。控制台不展示日记内容。
+        </div>
+      </Card>
+
+      <Card title="🌱 自我进化（草稿箱）">
+        <p className="text-sm text-ink-800/60 mb-4">
+          她可以提议调整自己的性格，但不会自己改人设。草稿会出现在「内心 → 自我进化」里，你点「同意」才生效。
+        </p>
+        <Checkbox label="启用自我进化" checked={inner.evolution} onChange={(v) => setInner('evolution', v)} />
+      </Card>
+
+      <Card title="🔖 核心记忆与潜意识">
+        <p className="text-sm text-ink-800/60 mb-4">
+          核心记忆是一句话钩子（≤30 字），只记强烈情绪和关于你的重要决定；细节放在日记里。
+          潜意识会在凌晨把没刻意记的群聊沉淀成一条记忆。
+        </p>
+        <div className="flex flex-wrap gap-6">
+          <Checkbox label="启用核心记忆" checked={inner.coreMemory} onChange={(v) => setInner('coreMemory', v)} />
+          <Checkbox label="启用夜间潜意识沉淀" checked={inner.subconscious} onChange={(v) => setInner('subconscious', v)} />
+        </div>
+
+        <div className="grid md:grid-cols-3 gap-4 mt-5">
+          <Field label="核心记忆上限（条）" hint="20-1000">
+            <input
+              className="input" type="number" min={20} max={1000} step={10}
+              value={inner.maxCoreMemories}
+              onChange={(e) => setInner('maxCoreMemories', Math.max(20, Math.min(1000, +e.target.value)))}
+            />
+          </Field>
+          <Field label="反思间隔（分钟）" hint="1-120，同一会话两次反思的最小间隔">
+            <input
+              className="input" type="number" min={1} max={120}
+              value={inner.reflectIntervalMinutes}
+              onChange={(e) => setInner('reflectIntervalMinutes', Math.max(1, Math.min(120, +e.target.value)))}
+            />
+          </Field>
+          <Field label="反思模型 ID" hint="留空 = 跟主模型">
+            <input
+              className="input"
+              placeholder="留空 = 跟主模型"
+              value={inner.modelId}
+              onChange={(e) => setInner('modelId', e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-4">
+          <Checkbox label="启用内心生活（总开关）" checked={inner.enabled} onChange={(v) => setInner('enabled', v)} />
+        </div>
+      </Card>
+
+      <Card title="💾 数据保存在本地">
+        <div className="text-xs text-ink-800/70 leading-relaxed space-y-1.5">
+          <p>日记、进化草稿、核心记忆全部写在本地 JSON 里，重启服务/重装程序都不会丢：</p>
+          <p>
+            <code className="bg-white/70 px-1 rounded">server/data/diary.json</code>、
+            <code className="bg-white/70 px-1 rounded">evolution.json</code>、
+            <code className="bg-white/70 px-1 rounded">core-memory.json</code>
+          </p>
+          <p>
+            安装包运行时数据目录是 <code className="bg-white/70 px-1 rounded">%APPDATA%\RabbitRobot\data</code>，
+            卸载也不会删除，直接备份这个目录即可迁移。
+          </p>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function VisionTab({
+  cfg, setVision,
+}: {
+  cfg: BotConfig;
+  setVision: <K extends keyof BotConfig['vision']>(k: K, v: BotConfig['vision'][K]) => void;
+}) {
+  const v = cfg.vision;
+  const provider = cfg.providers.find((p) => p.id === (v.providerId || cfg.activeLLM.providerId));
+  const modelOptions = provider?.models ?? [];
+
+  return (
+    <div className="space-y-6">
+      <Card title="👁 识图（视觉模型）">
+        <p className="text-sm text-ink-800/60 mb-4">
+          群友发的图片会先交给视觉模型转成一段文字描述，再拼进聊天内容——主模型不需要支持多模态，也能"看懂"图。
+        </p>
+        <Checkbox label="启用识图" checked={v.enabled} onChange={(x) => setVision('enabled', x)} />
+
+        <div className="grid md:grid-cols-2 gap-3 mt-4">
+          {[
+            {
+              id: 'native' as const,
+              title: '图片直传（更准）',
+              desc: '原图和问题一起发给主模型，文字、表情包、截图细节都看得到。要求主模型支持多模态（如 gpt-4o / glm-4v / qwen-vl）。',
+            },
+            {
+              id: 'caption' as const,
+              title: '先转述再发送（兼容）',
+              desc: '用单独的视觉模型生成详细文字描述，再拼进对话。主模型是纯文本（如 deepseek-chat）时用这个。',
+            },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setVision('mode', opt.id)}
+              className={`text-left rounded-2xl border p-4 transition ${
+                v.mode === opt.id
+                  ? 'border-sakura-400 bg-white/90 shadow-soft'
+                  : 'border-sakura-300/40 bg-white/60 hover:bg-white'
+              }`}
+            >
+              <div className="text-sm font-semibold text-ink-900">{opt.title}</div>
+              <div className="text-xs text-ink-800/60 mt-1 leading-relaxed">{opt.desc}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          💸 视觉输入比文本贵得多（一张图通常几百到上千 token）。建议单独配一个便宜的视觉模型，
+          并把「每条消息最多识几张」控制在 1~2 张。同一张图只识一次，重复转发不会重复计费。
+        </div>
+
+        <div className="grid md:grid-cols-2 gap-4 mt-5">
+          <Field label="视觉 Provider" hint="仅「转述」模式使用；留空 = 跟随主模型">
+            <select
+              className="input"
+              value={v.providerId}
+              disabled={v.mode === 'native'}
+              onChange={(e) => setVision('providerId', e.target.value)}
+            >
+              <option value="">跟随主模型</option>
+              {cfg.providers.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="视觉模型 ID" hint="仅「转述」模式使用，如 qwen-vl-max / glm-4v-flash">
+            <input
+              className="input"
+              list="vision-models"
+              placeholder="留空 = 跟随主模型"
+              value={v.modelId}
+              disabled={v.mode === 'native'}
+              onChange={(e) => setVision('modelId', e.target.value)}
+            />
+            <datalist id="vision-models">
+              {modelOptions.map((m) => <option key={m.id} value={m.id} />)}
+            </datalist>
+          </Field>
+
+          <Field label="每条消息最多识几张" hint="1-4，默认 1">
+            <input
+              className="input" type="number" min={1} max={4}
+              value={v.maxImages}
+              onChange={(e) => setVision('maxImages', Math.max(1, Math.min(4, +e.target.value)))}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-4">
+          <Field label="识图提示词" hint="「转述」模式使用；图片直传时不需要">
+            <textarea
+              className="input" rows={4}
+              value={v.prompt}
+              onChange={(e) => setVision('prompt', e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-5 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          流程：收到带图消息 → 下载图片（≤8MB）→ 直传主模型，或先用视觉模型生成描述 → 再正常回复。
+          图片直传失败（主模型不支持多模态）时会自动退回「转述」，不会丢消息。
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 function ErrHint({ text }: { text: string }) {
   return <div className="text-[11px] mt-1 text-red-500">⚠ {text}</div>;
 }
@@ -1310,6 +1552,8 @@ function ErrHint({ text }: { text: string }) {
 function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona) => void }) {
   const [showPreview, setShowPreview] = useState(false);
   const [preview, setPreview] = useState<string>('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewErr, setPreviewErr] = useState('');
 
   const setTrait = (k: keyof Persona['traits'], v: number) =>
     setPersona({ ...cfg, traits: { ...cfg.traits, [k]: v } });
@@ -1321,17 +1565,23 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
     setPersona({ ...cfg, relationship: { ...cfg.relationship, [k]: v } });
 
   const previewPrompt = async () => {
+    setShowPreview(true);
+    setPreviewLoading(true);
+    setPreviewErr('');
+    setPreview('');
     try {
       const r = await api<{ prompt: string }>('/api/compile-persona', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(cfg),
       });
-      setPreview(r.prompt);
+      setPreview(r.prompt || '');
+      if (!r.prompt) setPreviewErr('后端返回了空内容');
     } catch (e: any) {
-      setPreview('（需要保存配置后才能预览：' + e.message + '）');
+      setPreviewErr('编译失败：' + (e?.message ?? '未知错误'));
+    } finally {
+      setPreviewLoading(false);
     }
-    setShowPreview(true);
   };
 
   return (
@@ -1343,7 +1593,9 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
             {cfg.oneLineIntro || cfg.backstory.slice(0, 120) + (cfg.backstory.length > 120 ? '...' : '')}
           </div>
           <div className="flex gap-2 shrink-0">
-            <button className="btn-ghost" onClick={previewPrompt}>🔍 预览 System Prompt</button>
+            <button className="btn-ghost" onClick={previewPrompt}>
+              {previewLoading ? '编译中…' : '🔍 预览 System Prompt'}
+            </button>
           </div>
         </div>
       </Card>
@@ -1570,21 +1822,38 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
         </button>
       </Card>
 
-      {/* 预览编译后的 Prompt */}
-      <Card title="🪄 实时预览编译后的 System Prompt">
-        <p className="text-xs text-ink-800/60 mb-3">
-          点击下面按钮，让后端把当前人格配置编译成真正发给模型的 System Prompt。你改一行字再编一次，就能看到效果。
-        </p>
-        <div className="flex gap-2 mb-3">
-          <button className="btn-ghost" onClick={previewPrompt}>🔮 编译并预览</button>
-          {showPreview && <span className="text-xs text-sky2-600">长度 {preview.length} 字符</span>}
+      {/* 预览编译后的 Prompt（弹窗展示，避免按钮点完"看起来没反应"） */}
+      {showPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/30 backdrop-blur-sm px-6 py-10">
+          <div className="glass rounded-3xl w-full max-w-3xl max-h-[80vh] flex flex-col shadow-soft">
+            <div className="flex items-center justify-between p-5 border-b border-sakura-300/40">
+              <div>
+                <h3 className="text-base font-bold text-ink-900">编译后的 System Prompt</h3>
+                <p className="text-xs text-ink-800/50 mt-0.5">当前编辑中的人格（不保存也会参与预览）</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPreview(false)}
+                className="px-4 py-2 rounded-2xl text-sm bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+              >
+                关闭
+              </button>
+            </div>
+            <div className="p-5 overflow-auto">
+              {previewLoading && <div className="text-sm text-ink-800/60">正在编译…</div>}
+              {previewErr && <div className="text-sm text-red-500">⚠ {previewErr}</div>}
+              {!previewLoading && !previewErr && (
+                <pre className="rounded-2xl p-4 text-[11px] bg-gradient-to-br from-cream-100 to-sky2-300/20 border border-sakura-300/40 whitespace-pre-wrap break-all text-ink-900 leading-relaxed">
+                  {preview}
+                </pre>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-sakura-300/40 text-xs text-ink-800/50">
+              长度 {preview.length} 字符 · 这里只编译"人格"部分，实际发送时还会叠加群设定、记忆、情绪等
+            </div>
+          </div>
         </div>
-        {showPreview && (
-          <pre className="rounded-2xl p-4 text-[11px] bg-gradient-to-br from-cream-100 to-sky2-300/20 border border-sakura-300/40 overflow-auto max-h-96 whitespace-pre-wrap break-all text-ink-900 leading-relaxed">
-            {preview}
-          </pre>
-        )}
-      </Card>
+      )}
     </div>
   );
 }

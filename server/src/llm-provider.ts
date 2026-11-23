@@ -111,9 +111,23 @@ export function makeOpenAIClient(p: LLMProvider): OpenAI | null {
 }
 
 // ============ chat 调用（协议路由） ============
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'developer';
-  content: string;
+  /** 纯文本，或 OpenAI 多模态 parts（图片直传用） */
+  content: string | ContentPart[];
+}
+
+/** 把多模态 content 退化成纯文本（非视觉协议用） */
+function asText(content: string | ContentPart[]): string {
+  if (typeof content === 'string') return content;
+  return content
+    .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+    .map((p) => p.text)
+    .join('\n');
 }
 
 export interface ChatOptions {
@@ -133,6 +147,124 @@ export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
     case 'gemini-generate':
       return chatGemini(p, opts);
   }
+}
+
+// ============ 识图（多模态）：把图片喂给视觉模型，拿回一段文字描述 ============
+export interface VisionOptions {
+  model: string;
+  prompt: string;
+  /** data:image/jpeg;base64,xxx */
+  dataUrls: string[];
+  max_tokens?: number;
+}
+
+export async function visionChat(p: LLMProvider, opts: VisionOptions): Promise<string> {
+  switch (p.protocol) {
+    case 'openai-chat':
+      return visionOpenAI(p, opts, false);
+    case 'openai-response':
+      return visionOpenAI(p, opts, true);
+    case 'anthropic-messages':
+      return visionAnthropic(p, opts);
+    case 'gemini-generate':
+      return visionGemini(p, opts);
+  }
+}
+
+function splitDataUrl(dataUrl: string): { mime: string; data: string } {
+  const m = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
+  return m ? { mime: m[1], data: m[2] } : { mime: 'image/jpeg', data: dataUrl };
+}
+
+async function visionOpenAI(p: LLMProvider, opts: VisionOptions, responsesApi: boolean): Promise<string> {
+  const base = p.baseUrl.replace(/\/+$/, '');
+  const body = responsesApi
+    ? {
+        model: opts.model,
+        input: [{
+          role: 'user',
+          content: [
+            { type: 'input_text', text: opts.prompt },
+            ...opts.dataUrls.map((url) => ({ type: 'input_image', image_url: url })),
+          ],
+        }],
+        max_output_tokens: opts.max_tokens ?? 300,
+      }
+    : {
+        model: opts.model,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: opts.prompt },
+            ...opts.dataUrls.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ],
+        }],
+        max_tokens: opts.max_tokens ?? 300,
+        temperature: 0.2,
+      };
+
+  const resp = await fetch(responsesApi ? `${base}/responses` : `${base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${p.apiKey}` },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  if (responsesApi) {
+    return (json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '').trim();
+  }
+  return (json?.choices?.[0]?.message?.content ?? '').trim();
+}
+
+async function visionAnthropic(p: LLMProvider, opts: VisionOptions): Promise<string> {
+  const content: any[] = [{ type: 'text', text: opts.prompt }];
+  for (const url of opts.dataUrls) {
+    const { mime, data } = splitDataUrl(url);
+    content.push({ type: 'image', source: { type: 'base64', media_type: mime, data } });
+  }
+  const resp = await fetch(`${p.baseUrl.replace(/\/+$/, '')}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': p.apiKey, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({
+      model: opts.model,
+      max_tokens: opts.max_tokens ?? 300,
+      messages: [{ role: 'user', content }],
+    }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  return (json?.content?.map((b: any) => b.text ?? '').join('') ?? '').trim();
+}
+
+async function visionGemini(p: LLMProvider, opts: VisionOptions): Promise<string> {
+  const parts: any[] = [{ text: opts.prompt }];
+  for (const url of opts.dataUrls) {
+    const { mime, data } = splitDataUrl(url);
+    parts.push({ inline_data: { mime_type: mime, data } });
+  }
+  const resp = await fetch(
+    `${p.baseUrl.replace(/\/+$/, '')}/v1beta/models/${opts.model}:generateContent?key=${encodeURIComponent(p.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: { maxOutputTokens: opts.max_tokens ?? 300, temperature: 0.2 },
+      }),
+    },
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  return (json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('') ?? '').trim();
 }
 
 // ============ 带工具调用的 chat（仅 openai-chat 协议） ============
@@ -251,10 +383,10 @@ async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<string>
     temperature: opts.temperature ?? 0.8,
     messages: opts.messages
       .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role === 'developer' ? 'user' : m.role, content: m.content })),
+      .map((m) => ({ role: m.role === 'developer' ? 'user' : m.role, content: asText(m.content) })),
   };
   const systemMsgs = opts.messages.filter((m) => m.role === 'system');
-  if (systemMsgs.length) body.system = systemMsgs.map((m) => ({ type: 'text', text: m.content }));
+  if (systemMsgs.length) body.system = systemMsgs.map((m) => ({ type: 'text', text: asText(m.content) }));
 
   const resp = await fetch(`${p.baseUrl.replace(/\/+$/, '')}/v1/messages`, {
     method: 'POST',
@@ -273,10 +405,10 @@ async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<string>
 async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<string> {
   const url = `${p.baseUrl.replace(/\/+$/, '')}/v1beta/models/${opts.model}:generateContent?key=${encodeURIComponent(p.apiKey)}`;
 
-  const systemMsgs = opts.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+  const systemMsgs = opts.messages.filter((m) => m.role === 'system').map((m) => asText(m.content)).join('\n');
   const history = opts.messages
     .filter((m) => m.role !== 'system')
-    .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+    .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: asText(m.content) }] }));
 
   const body: any = {
     contents: history,
