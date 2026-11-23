@@ -78,7 +78,7 @@ export const schema = z.object({
     dir: z.string().default('./dsh-plugins'),
     packages: z.array(z.string()).default([]),
   }).default({ enabled: false, dir: './dsh-plugins', packages: [] }),
-  log: z.object({ level: z.string().default('info'), filePath: z.string().default('./logs/new-bot.log') }).default({ level: 'info', filePath: './logs/new-bot.log' }),
+  log: z.object({ level: z.string().default('info'), filePath: z.string().default('./logs/rabbit-robot.log') }).default({ level: 'info', filePath: './logs/rabbit-robot.log' }),
 });
 
 // ============ 向后兼容：旧配置只有 llm 的，自动转成 providers ============

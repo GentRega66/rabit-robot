@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * 把 surfcore 的 memory-card.json records 批量导入 New Bot 的 Mem0 SQLite
+ * 把 surfcore 的 memory-card.json records 批量导入 Rabbit Robot 的 Mem0 SQLite
  *
  * 用法:
  *   npx tsx server/src/scripts/migrate-surfcore-memory.ts \
@@ -8,7 +8,7 @@
  *     --bot-name 小咪 \
  *     --dry-run                  # 只预览不写入
  *
- * 需要 New Bot 的 mem0 已经初始化过（ vectors.db 文件存在即可）。
+ * 需要 Rabbit Robot 的 mem0 已经初始化过（ vectors.db 文件存在即可）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,7 +69,7 @@ function readLLMFromConfig(configPath: string) {
   return { apiKey, baseUrl, model };
 }
 
-/** 推断 New Bot 项目根目录 */
+/** 推断 Rabbit Robot 项目根目录 */
 function findProjectRoot(start: string = process.cwd()): string {
   let dir = path.resolve(start);
   for (let i = 0; i < 6; i++) {
@@ -162,7 +162,7 @@ export async function migrateMemory(
   const total = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(`\n🎉 完成！ ✅${ok} 写入  ❌${fail} 失败  ⏭${skipped} 跳过  总耗时 ${total}s`);
   console.log(`📍 数据落盘: ${dataDir}/vectors.db  +  ${dataDir}/history.db`);
-  console.log('💡 重启 New Bot 后这些记忆就能被召回了');
+  console.log('💡 重启 Rabbit Robot 后这些记忆就能被召回了');
 }
 
 /** 把 surfcore record 映射成 mem0 add() 需要的参数 */
@@ -186,7 +186,7 @@ function mapRecord(r: SurfcoreRecord, botName?: string) {
   const agentId = r.groupId || undefined;
 
   // userId：surfcore 里 speaker 是外号（"主人"/"群友1"），没有真实 QQ 号
-  // 我们没法精确对应 New Bot 的 userId。但现在群聊召回是按 agentId（群）搜的，
+  // 我们没法精确对应 Rabbit Robot 的 userId。但现在群聊召回是按 agentId（群）搜的，
   // 所以 userId 对群聊召回不影响。私聊的话暂时留空。
   let userId: string | undefined;
   if (r.platform === 'qq') {

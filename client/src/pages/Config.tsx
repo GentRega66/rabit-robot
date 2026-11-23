@@ -312,7 +312,7 @@ export default function Config() {
 
   // ---------- YAML 导出 ----------
   const exportYAML = () => {
-    const lines: string[] = ['# New Bot 配置导出', ''];
+    const lines: string[] = ['# Rabbit Robot 配置导出', ''];
     const walk = (prefix: string, obj: any) => {
       for (const [k, v] of Object.entries(obj)) {
         const key = prefix ? `${prefix}.${k}` : k;
@@ -331,7 +331,7 @@ export default function Config() {
         const blob = new Blob([content], { type: 'text/plain' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'new-bot-config.txt';
+        a.download = 'rabbit-robot-config.txt';
         a.click();
       },
     );
@@ -894,7 +894,7 @@ function DSHTab({
   "data": { "guildId", "channelId", "userId", "username", "content" }
 }`}
         </pre>
-        <p>📥 <b>DSH 响应：</b>返回 <code className="bg-white/70 px-1 rounded">{"{ \"content\": \"回复内容\" }"}</code> 时，New Bot 会自动转发到 QQ 群。</p>
+        <p>📥 <b>DSH 响应：</b>返回 <code className="bg-white/70 px-1 rounded">{"{ \"content\": \"回复内容\" }"}</code> 时，Rabbit Robot 会自动转发到 QQ 群。</p>
         <p>若 DSH 异步自行发消息（通过 QQ API），直接返回空 / 200 即可。</p>
       </div>
 

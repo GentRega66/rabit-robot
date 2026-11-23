@@ -17,7 +17,7 @@ import { DshToolBridge } from './dsh-bridge.js';
 import { logger } from './logger.js';
 
 /**
- * NewBot 核心引擎：
+ * Rabbit Robot 核心引擎：
  *   QQ 网关 → 消息分发 → 插件 → (群配置 + Mem0 + 适配器) → 回复 → 异步存 Mem0
  */
 export class NewBotEngine {
@@ -39,7 +39,7 @@ export class NewBotEngine {
   constructor(private config: BotConfig) {}
 
   async start() {
-    logger.info('🐰 New Bot 启动中…');
+    logger.info('🐰 Rabbit Robot 启动中…');
 
     // 1. 初始化 Mem0 / 情绪状态机
     this.mem0 = new Mem0Client(this.config);
@@ -88,7 +88,7 @@ export class NewBotEngine {
     });
     this.proactive.start();
 
-    logger.info('✨ New Bot 就绪，等消息进来啦～');
+    logger.info('✨ Rabbit Robot 就绪，等消息进来啦～');
   }
 
   /** 加载 / 重载 DSH 工具插件（只支持 tool 型） */
@@ -119,7 +119,7 @@ export class NewBotEngine {
     this.proactive?.stop();
     await this.plugins.destroyAll();
     await this.qq?.stop();
-    logger.info('🛑 New Bot 已停止');
+    logger.info('🛑 Rabbit Robot 已停止');
   }
 
   async reloadConfig(next: BotConfig) {

@@ -60,7 +60,7 @@ export default function App() {
               />
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-wide text-ink-900">New Bot</h1>
+              <h1 className="text-2xl font-bold tracking-wide text-ink-900">Rabbit Robot</h1>
               <p className="text-xs text-ink-800/60">QQ 官方协议 · 可扩展 · 奶油粉蓝控制台</p>
             </div>
           </div>
@@ -71,11 +71,13 @@ export default function App() {
               {online ? '在线' : '离线'}
             </span>
             <a
-              href="https://github.com"
+              href="https://gitee.com/gentrega/rabbit-robot"
               target="_blank"
+              rel="noreferrer"
+              title="https://gitee.com/gentrega/rabbit-robot"
               className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
             >
-              🌸 项目
+              🌸 Gitee
             </a>
           </div>
         </header>
@@ -114,7 +116,7 @@ export default function App() {
         </main>
 
         <footer className="mt-6 text-center text-xs text-ink-800/50">
-          Made with 🐰 · New Bot · © {new Date().getFullYear()}
+          Made with 🐰 · Rabbit Robot · © {new Date().getFullYear()}
         </footer>
       </div>
     </div>

@@ -1,9 +1,9 @@
 #!/usr/bin/env tsx
 /**
- * surfcore → New Bot Mem0 迁移脚本
+ * surfcore → Rabbit Robot Mem0 迁移脚本
  * 
  * 把 ~/.dsh/surfcore/characters/<char>/memory/memory-card-full.jsonl
- * 批量导入 New Bot 的 Mem0 SQLite 向量库。
+ * 批量导入 Rabbit Robot 的 Mem0 SQLite 向量库。
  * 
  * 配置：
  *   读取 config.local.yaml 的 activeLLM（抽取事实）和 activeEmbedder（生成向量）

@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * 把 surfcore 的 Markdown 角色卡转成 New Bot 的 Persona JSON
+ * 把 surfcore 的 Markdown 角色卡转成 Rabbit Robot 的 Persona JSON
  *
  * 用法:
  *   npx tsx server/src/scripts/migrate-surfcore-personas.ts \
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Persona } from '../types.js';
 
-/** surfcore 角色卡 md → New Bot Persona */
+/** surfcore 角色卡 md → Rabbit Robot Persona */
 export function personaFromSurfcoreMD(md: string, fileName: string): Persona {
   const lines = md.split('\n');
   const firstLine = lines.find((l) => l.startsWith('# ')) ?? '';
