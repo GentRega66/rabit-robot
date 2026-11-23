@@ -43,7 +43,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified
 [Messages]
 WelcomeLabel2=这是「Rabbit Robot · 小兔机器人」的安装向导。%n%n她是一个陪你聊天的 QQ 群机器人，装好后会在后台自动运行，并在浏览器里打开控制台页面。%n%n安装不需要管理员权限，随时可以取消。
 FinishedHeadingLabel=安装完成啦
-FinishedLabel=Rabbit Robot 已经准备好了。点击「完成」后她会自动在后台启动，浏览器也会打开控制台：http://localhost:7788%n%n想停止时，点控制台右上角的「退出服务」，或双击桌面上的「停止 Rabbit Robot」。
+FinishedLabel=Rabbit Robot 已经准备好了。点击「完成」后她会自动在后台启动，浏览器也会打开控制台：http://localhost:7788%n%n想停止时，点控制台右上角的「停止服务」，确认后即可退出。
 ClickFinish=完成(&F)
 
 [Tasks]
@@ -57,7 +57,6 @@ Name: "{group}\启动 {#MyAppTitle}"; Filename: "{sys}\wscript.exe"; Parameters:
 Name: "{group}\停止 {#MyAppTitle}"; Filename: "{app}\stop.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\RabbitRobot.ico"
 Name: "{group}\卸载 {#MyAppTitle}"; Filename: "{uninstallexe}"; IconFilename: "{app}\RabbitRobot.ico"
 Name: "{autodesktop}\Rabbit Robot"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-hidden.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\RabbitRobot.ico"; Tasks: desktopicon
-Name: "{autodesktop}\停止 Rabbit Robot"; Filename: "{app}\stop.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\RabbitRobot.ico"; Tasks: desktopicon
 
 [Run]
 ; 必须显式调用 wscript.exe：直接运行 .vbs 会 CreateProcess 失败（code 193）

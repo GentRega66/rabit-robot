@@ -97,10 +97,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setQuitOpen(true)}
-              title="停止后台服务并退出"
-              className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
+              title="停止后台服务"
+              className="chip bg-white/70 border border-sakura-400/70 text-sakura-500 hover:bg-white"
             >
-              ⏻ 退出服务
+              ⏻ 停止服务
             </button>
             <a
               href="https://gitee.com/gentrega/rabbit-robot"
@@ -155,7 +155,7 @@ export default function App() {
       {quitOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/30 backdrop-blur-sm px-6">
           <div className="glass rounded-3xl p-6 max-w-sm w-full shadow-soft">
-            <h2 className="text-lg font-bold text-ink-900 mb-2">停止 Rabbit Robot？</h2>
+            <h2 className="text-lg font-bold text-ink-900 mb-2">确认停止 Rabbit Robot？</h2>
             <p className="text-sm text-ink-800/70 leading-relaxed mb-5">
               服务会立即退出，QQ 机器人将不再回复消息。之后可以从桌面图标或开始菜单重新启动。
             </p>
@@ -172,7 +172,7 @@ export default function App() {
                 onClick={quitService}
                 className="px-4 py-2 rounded-2xl text-sm font-medium bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft"
               >
-                退出服务
+                确认停止
               </button>
             </div>
           </div>
