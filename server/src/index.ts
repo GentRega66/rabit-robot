@@ -5,7 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { exec } from 'node:child_process';
-import { CLIENT_DIST, BUILTIN_PLUGIN_DIR } from './paths.js';
+import { CLIENT_DIST, BUILTIN_PLUGIN_DIR, DATA_DIR } from './paths.js';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
@@ -331,6 +331,14 @@ if (fs.existsSync(CLIENT_DIST)) {
 // ---------- 启动 ----------
 server.listen(config.server.port, config.server.host, async () => {
   logger.info(`[api] REST + WS listening on http://${config.server.host}:${config.server.port}`);
+
+  // 写 pid 文件，打包版的 stop.cmd 靠它精确停止本进程
+  try {
+    fs.writeFileSync(path.join(DATA_DIR, 'rabbit.pid'), String(process.pid), 'utf-8');
+  } catch (err) {
+    logger.warn('[api] 写入 pid 文件失败', err);
+  }
+
   try {
     await engine.start();
   } catch (err) {
@@ -355,3 +363,6 @@ const shutdown = async () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('exit', () => {
+  try { fs.unlinkSync(path.join(DATA_DIR, 'rabbit.pid')); } catch { /* ignore */ }
+});

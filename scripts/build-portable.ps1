@@ -10,6 +10,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# Wizard images / app icon (regenerate if missing)
+if (-not (Test-Path (Join-Path $root 'scripts\portable\wizard-large.png'))) {
+  Write-Host '==> Generating brand assets...'
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\portable\make-brand-assets.ps1')
+}
+
 if (-not $SkipBuild) {
   Write-Host '==> Building server and client...'
   npm run build
@@ -61,6 +67,7 @@ Write-Host '==> Writing launcher scripts...'
 Copy-Item (Join-Path $root 'scripts\portable\start.cmd') $stage -Force
 Copy-Item (Join-Path $root 'scripts\portable\start-hidden.vbs') $stage -Force
 Copy-Item (Join-Path $root 'scripts\portable\stop.cmd') $stage -Force
+Copy-Item (Join-Path $root 'scripts\portable\RabbitRobot.ico') $stage -Force
 
 Write-Host '==> Creating zip...'
 $zip = Join-Path $release 'RabbitRobot-portable.zip'
@@ -71,6 +78,10 @@ Write-Host "    Portable zip: $zip"
 Write-Host '==> Preparing installer script...'
 $iss = Join-Path $release 'RabbitRobot.iss'
 Copy-Item (Join-Path $root 'scripts\portable\RabbitRobot.iss') $iss -Force
+Copy-Item (Join-Path $root 'scripts\portable\ChineseSimplified.isl') $release -Force
+Copy-Item (Join-Path $root 'scripts\portable\wizard-large.png') $release -Force
+Copy-Item (Join-Path $root 'scripts\portable\wizard-small.png') $release -Force
+Copy-Item (Join-Path $root 'scripts\portable\wizard-back.png') $release -Force
 
 $iscc = @(
   (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
