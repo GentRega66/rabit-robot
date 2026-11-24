@@ -32,6 +32,8 @@ export class Mem0Client {
   constructor(private config: BotConfig) {
     this.dataDir = path.join(DATA_DIR, 'mem0');
     try { fs.mkdirSync(this.dataDir, { recursive: true }); } catch { /* sandbox */ }
+    // mem0 默认会把遥测/配置写到 ~/.mem0，统一收进数据目录，保证整个记忆库可整体搬迁
+    process.env.MEM0_DIR ??= this.dataDir;
   }
 
   private ensureInit() {
