@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { Icon } from '../components/NavIcon';
 
 interface PluginsInfo {
   enable: string[];
@@ -103,7 +104,10 @@ export default function Plugins() {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-ink-900">🧩 插件中心</h2>
+        <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
+          <Icon name="plugins" />
+          插件中心
+        </h2>
         <p className="text-sm text-ink-800/60">
           内置插件位于 <code className="bg-white/70 px-2 py-0.5 rounded">server/src/plugins</code>，
           外部插件放 <code className="bg-white/70 px-2 py-0.5 rounded">{info?.dir ?? 'plugins'}</code>，
@@ -112,12 +116,12 @@ export default function Plugins() {
       </div>
 
       {notice && (
-        <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600">✨ {notice}</div>
+        <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600 flex items-center gap-1.5"><Icon name="sparkles" /> {notice}</div>
       )}
 
       {/* 添加外部插件 */}
       <div className="glass rounded-2xl p-5">
-        <h3 className="font-bold text-ink-900 mb-2">➕ 添加外部插件</h3>
+        <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="plus" /> 添加外部插件</h3>
         <p className="text-xs text-ink-800/55 mb-3">
           填写 <code>plugins/</code> 下的插件 id（目录名或文件名，不含 .js）。添加即启用；目录不存在会加载失败，原因见日志。
         </p>
@@ -188,7 +192,7 @@ export default function Plugins() {
       {/* DSH 工具插件 */}
       <div className="glass rounded-2xl p-5">
         <div className="flex items-center justify-between gap-3 mb-2">
-          <h3 className="font-bold text-ink-900">🐋 DeepSeek Harness 工具插件</h3>
+          <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="cpu" /> DeepSeek Harness 工具插件</h3>
           <button
             disabled={busy || !info}
             onClick={() => void saveDsh({ enabled: !info?.dsh.enabled })}
@@ -224,7 +228,7 @@ export default function Plugins() {
           <div className="mt-3 flex flex-wrap gap-2">
             {dshPackages.map((pkg) => (
               <span key={pkg} className="chip bg-white/80 border border-sky2-400/40 text-sky2-600">
-                🐋 {pkg}
+                <Icon name="plug" /> {pkg}
                 <button
                   className="ml-2 text-sakura-500 hover:text-sakura-500/70 text-base leading-none"
                   onClick={() => void removeDsh(pkg)}
@@ -239,12 +243,12 @@ export default function Plugins() {
             {info.dsh.tools.length > 0 && (
               <div className="flex flex-wrap gap-1">
                 {info.dsh.tools.map((name) => (
-                  <span key={name} className="chip bg-white/80 border border-sky2-300/50 font-mono text-[11px]">🔧 {name}</span>
+                  <span key={name} className="chip bg-white/80 border border-sky2-300/50 font-mono text-[11px]"><Icon name="sliders" /> {name}</span>
                 ))}
               </div>
             )}
             {Object.entries(info.dsh.errors).map(([pkg, err]) => (
-              <div key={pkg} className="text-[11px] text-sakura-500">⚠️ {pkg}: {err}</div>
+              <div key={pkg} className="text-[11px] text-sakura-500 inline-flex items-center gap-1"><Icon name="warning" /> {pkg}: {err}</div>
             ))}
           </div>
         )}
@@ -252,7 +256,7 @@ export default function Plugins() {
 
       {/* 开发指南 */}
       <div className="glass rounded-2xl p-5">
-        <h3 className="font-bold text-ink-900 mb-3">📝 开发一个新插件</h3>
+        <h3 className="font-bold text-ink-900 mb-3 inline-flex items-center gap-1.5"><Icon name="doc" /> 开发一个新插件</h3>
         <p className="text-sm text-ink-800/70 mb-3">只需在 <code className="bg-white/70 px-2 py-0.5 rounded">plugins/my-plugin/index.js</code> 写：</p>
         <pre className="text-xs bg-white/80 rounded-2xl p-4 overflow-x-auto text-ink-900">
 {`// plugins/my-plugin/index.js

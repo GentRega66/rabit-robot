@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type LogEntry } from '../api';
+import { Icon } from '../components/NavIcon';
 
 interface Props { ws: WebSocket | null }
 
@@ -39,7 +40,10 @@ export default function Logs({ ws }: Props) {
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h2 className="text-xl font-bold text-ink-900">📜 实时日志</h2>
+          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
+            <Icon name="logs" />
+            实时日志
+          </h2>
           <p className="text-sm text-ink-800/60">WebSocket 实时推送 · 最多保留 500 条</p>
         </div>
 
@@ -55,7 +59,7 @@ export default function Logs({ ws }: Props) {
             <input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)} className="accent-sakura-500" />
             自动滚动
           </label>
-          <button className="btn-ghost !py-1.5 !px-3 text-sm" onClick={clear}>🗑️ 清空</button>
+          <button className="btn-ghost !py-1.5 !px-3 text-sm" onClick={clear}><Icon name="trash" /> 清空</button>
         </div>
       </div>
 

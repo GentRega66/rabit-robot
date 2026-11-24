@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, type EvolutionNote, type CoreMemory } from '../api';
+import { Icon, type IconName } from '../components/NavIcon';
 
 type Tab = 'evolution' | 'memory';
 
-const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
-  { id: 'evolution', label: '自我进化', icon: '🌱', hint: '草稿箱，需要你批准才生效' },
-  { id: 'memory', label: '核心记忆', icon: '🔖', hint: '一句话钩子，细节去翻日记' },
+const TABS: { id: Tab; label: string; icon: IconName; hint: string }[] = [
+  { id: 'evolution', label: '自我进化', icon: 'sparkles', hint: '草稿箱，需要你批准才生效' },
+  { id: 'memory', label: '核心记忆', icon: 'memories', hint: '一句话钩子，细节去翻日记' },
 ];
 
 const fmt = (ts: number) =>
@@ -90,13 +91,13 @@ export default function Inner() {
               type="button"
               onClick={() => setTab(t.id)}
               title={t.hint}
-              className={`px-4 py-2 rounded-2xl text-sm transition ${
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-sm transition ${
                 tab === t.id
                   ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
                   : 'bg-white/70 text-ink-800/70 hover:bg-white'
               }`}
             >
-              {t.icon} {t.label}
+              <Icon name={t.icon} /> {t.label}
               {t.id === 'evolution' && pendingCount > 0 && (
                 <span className="ml-1 text-[11px] bg-sakura-400 text-white rounded-full px-1.5 py-0.5">{pendingCount}</span>
               )}
@@ -106,7 +107,9 @@ export default function Inner() {
       </div>
 
       <div className="mb-4 rounded-2xl bg-cream-100/60 border border-sakura-300/40 p-3 text-xs text-ink-800/60">
-        🔒 日记是带锁的，控制台不展示内容。想看时在聊天里发
+        <span className="inline-flex items-center gap-1 align-middle">
+          <Icon name="inner" /> 日记是带锁的，控制台不展示内容。想看时在聊天里发
+        </span>
         <code className="bg-white/70 px-1 rounded mx-1">/read note</code>
         或 <code className="bg-white/70 px-1 rounded">/read note 关键词</code>。
       </div>

@@ -9,16 +9,17 @@ import Memories from './pages/Memories';
 import Inner from './pages/Inner';
 import { wsURL, api } from './api';
 import type { LogEntry } from './api';
+import { NavIcon, Icon } from './components/NavIcon';
 
 const navItems = [
-  { to: '/',           label: '仪表盘',    icon: '🏠' },
-  { to: '/groups',     label: '群聊管理',  icon: '💬' },
-  { to: '/memories',   label: '记忆管理',  icon: '🧠' },
-  { to: '/inner',      label: '内心',      icon: '📖' },
-  { to: '/config',     label: '配置',      icon: '⚙️' },
-  { to: '/plugins',    label: '插件',      icon: '🧩' },
-  { to: '/logs',       label: '日志',      icon: '📜' },
-];
+  { to: '/',           label: '仪表盘',    icon: 'home' },
+  { to: '/groups',     label: '群聊管理',  icon: 'groups' },
+  { to: '/memories',   label: '记忆管理',  icon: 'memories' },
+  { to: '/inner',      label: '内心',      icon: 'inner' },
+  { to: '/config',     label: '配置',      icon: 'config' },
+  { to: '/plugins',    label: '插件',      icon: 'plugins' },
+  { to: '/logs',       label: '日志',      icon: 'logs' },
+] as const;
 
 export default function App() {
   const [online, setOnline] = useState(false);
@@ -55,7 +56,7 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center px-6">
         <div className="glass rounded-3xl p-10 max-w-md text-center">
-          <div className="text-5xl mb-4">🐰💤</div>
+          <Icon name="robot" size={48} className="text-sakura-400 mx-auto mb-4" />
           <h1 className="text-xl font-bold text-ink-900 mb-2">Rabbit Robot 已停止运行</h1>
           <p className="text-sm text-ink-800/70 leading-relaxed">
             现在可以关闭这个页面了。下次想启动时，双击桌面上的「Rabbit Robot」，或在开始菜单里找到「启动 Rabbit Robot」。
@@ -102,7 +103,8 @@ export default function App() {
               title="停止后台服务"
               className="chip bg-white/70 border border-sakura-400/70 text-sakura-500 hover:bg-white"
             >
-              ⏻ 停止服务
+              <Icon name="mute" />
+              停止服务
             </button>
             <a
               href="https://gitee.com/gentrega/rabbit-robot"
@@ -111,7 +113,8 @@ export default function App() {
               title="https://gitee.com/gentrega/rabbit-robot"
               className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
             >
-              🌸 Gitee
+              <Icon name="globe" />
+              Gitee
             </a>
           </div>
         </header>
@@ -124,14 +127,14 @@ export default function App() {
               to={n.to}
               end={n.to === '/'}
               className={({ isActive }) =>
-                `flex-1 text-center px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-200 ${
+                `flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-sm font-medium transition-all duration-200 ${
                   isActive
                     ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
                     : 'text-ink-800/70 hover:text-ink-900 hover:bg-white/60'
                 }`
               }
             >
-              <span className="mr-1">{n.icon}</span>
+              <NavIcon name={n.icon} className="shrink-0" />
               {n.label}
             </NavLink>
           ))}
@@ -150,8 +153,8 @@ export default function App() {
           </Routes>
         </main>
 
-        <footer className="mt-3 text-center text-xs text-ink-800/50 shrink-0">
-          Made with 🐰 · Rabbit Robot · © {new Date().getFullYear()}
+        <footer className="mt-3 text-center text-xs text-ink-800/50 shrink-0 flex items-center justify-center gap-1">
+          Made with <Icon name="heart" size={12} className="text-sakura-500" /> · Rabbit Robot · © {new Date().getFullYear()}
         </footer>
       </div>
 

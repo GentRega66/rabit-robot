@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type GroupProfile } from '../api';
+import { Icon } from '../components/NavIcon';
 
 export default function Groups() {
   const [groups, setGroups] = useState<GroupProfile[]>([]);
@@ -149,8 +150,11 @@ export default function Groups() {
       <aside className="w-64 shrink-0 sticky top-6 h-[calc(100vh-180px)] overflow-y-auto">
         <div className="glass rounded-3xl p-3 h-full">
           <div className="flex items-center justify-between mb-2 px-2">
-            <span className="text-sm font-bold text-ink-900">💬 群聊列表</span>
-            <button className="text-xs text-sky2-600 hover:text-sky2-500" onClick={reload}>🔄</button>
+            <span className="text-sm font-bold text-ink-900 inline-flex items-center gap-1.5">
+              <Icon name="bubble" />
+              群聊列表
+            </span>
+            <button className="text-xs text-sky2-600 hover:text-sky2-500 inline-flex items-center" onClick={reload}><Icon name="refresh" /></button>
           </div>
           {groups.length === 0 && (
             <div className="text-xs text-ink-800/50 px-2 py-4 text-center">
@@ -170,13 +174,13 @@ export default function Groups() {
                 }`}
               >
                 <div className="flex items-center gap-1">
-                  <span>{g.paused ? '🔕' : '💬'}</span>
+                  <span>{g.paused ? <Icon name="mute" /> : <Icon name="bubble" />}</span>
                   <span className="font-medium text-sm truncate flex-1">{g.name}</span>
                   <button
-                    className={`text-[11px] shrink-0 ${active ? 'text-white/80 hover:text-white' : 'text-ink-800/40 hover:text-sakura-500'}`}
+                    className={`text-[11px] shrink-0 inline-flex items-center ${active ? 'text-white/80 hover:text-white' : 'text-ink-800/40 hover:text-sakura-500'}`}
                     title="修改群聊名称"
                     onClick={(e) => { e.stopPropagation(); openRename(g); }}
-                  >✏️</button>
+                  ><Icon name="pencil" /></button>
                 </div>
                 <div className={`text-[10px] font-mono break-all ${active ? 'text-white/70' : 'text-ink-800/45'}`}>
                   群ID：{g.guildId}
@@ -194,12 +198,12 @@ export default function Groups() {
       <section className="flex-1 min-w-0 space-y-4">
         {notice && (
           <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600 flex items-center gap-2">
-            ✨ {notice}
+            <Icon name="sparkles" /> {notice}
           </div>
         )}
         {!selected ? (
           <div className="glass rounded-3xl p-12 text-center">
-            <div className="text-5xl mb-4">💬</div>
+            <Icon name="bubble" size={48} className="text-sakura-400 mx-auto mb-4" />
             <h3 className="font-bold text-ink-900 mb-2">选择一个群开始配置</h3>
             <p className="text-sm text-ink-800/60">
               左侧列表里点一个群，就能改它的印象、黑话、昵称映射
@@ -217,9 +221,9 @@ export default function Groups() {
                 <div className="text-xs text-ink-800/50 font-mono">{selected.guildId}</div>
               </div>
               <div className="flex gap-2">
-                <button className="btn-ghost text-xs" onClick={remove}>🗑️ 删除配置</button>
+                <button className="btn-ghost text-xs" onClick={remove}><Icon name="trash" /> 删除配置</button>
                 <button className="btn-primary" disabled={saving} onClick={save}>
-                  {saving ? '保存中…' : '💾 保存'}
+                  {saving ? '保存中…' : <><Icon name="save" /> 保存</>}
                 </button>
               </div>
             </div>
@@ -233,7 +237,7 @@ export default function Groups() {
                 className="accent-sakura-500 w-4 h-4"
               />
               <div>
-                <div className="font-bold text-sm text-ink-900">🔕 暂停在这个群里的所有回复</div>
+                <div className="font-bold text-sm text-ink-900 inline-flex items-center gap-1.5"><Icon name="mute" /> 暂停在这个群里的所有回复</div>
                 <div className="text-[11px] text-ink-800/50">
                   机器人不会再主动回复这个群里的 @ 消息（全局配置不受影响）
                 </div>
@@ -242,7 +246,7 @@ export default function Groups() {
 
             {/* 群印象 */}
             <div className="glass rounded-2xl p-5">
-              <h3 className="font-bold text-ink-900 mb-2">🌸 群印象</h3>
+              <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="sparkles" /> 群印象</h3>
               <p className="text-xs text-ink-800/60 mb-3">
                 一句话让模型知道这个群是什么样的：<br />
                 例子：「这是一个二次元同好群，大家都是程序员，说话喜欢混中日英」
@@ -259,7 +263,7 @@ export default function Groups() {
             {/* 黑话词典 */}
             <div className="glass rounded-2xl p-5">
               <div className="flex items-center justify-between mb-2">
-                <h3 className="font-bold text-ink-900">🗣️ 黑话词典</h3>
+                <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="doc" /> 黑话词典</h3>
                 <button className="btn-ghost !py-1 !px-3 text-xs" onClick={addJargon}>+ 加一条</button>
               </div>
               <p className="text-xs text-ink-800/60 mb-3">
@@ -282,9 +286,9 @@ export default function Groups() {
             {/* 自动整理 */}
             <div className="glass rounded-2xl p-5">
               <div className="flex items-center justify-between mb-2">
-                <h3 className="font-bold text-ink-900">🤖 自动整理</h3>
+                <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="robot" /> 自动整理</h3>
                 <button className="btn-ghost !py-1 !px-3 text-xs" disabled={digesting} onClick={digestNow}>
-                  {digesting ? '整理中…' : '✨ 立即整理'}
+                  {digesting ? '整理中…' : <><Icon name="sparkles" /> 立即整理</>}
                 </button>
               </div>
               <p className="text-xs text-ink-800/60 mb-3">
@@ -319,8 +323,8 @@ export default function Groups() {
 
               {selected.archive && selected.archive.length > 0 && (
                 <details className="mt-4 rounded-2xl border border-sakura-300/40 bg-cream-100/40">
-                  <summary className="px-4 py-2 cursor-pointer text-xs text-ink-800/70">
-                    📚 历史归档（{selected.archive.length} 份，最近 {selected.archive.length} 次整理）
+                  <summary className="px-4 py-2 cursor-pointer text-xs text-ink-800/70 inline-flex items-center gap-1.5">
+                    <Icon name="archive" /> 历史归档（{selected.archive.length} 份，最近 {selected.archive.length} 次整理）
                   </summary>
                   <div className="p-3 space-y-2 max-h-64 overflow-y-auto">
                     {[...selected.archive].reverse().map((a, i) => (
@@ -342,7 +346,7 @@ export default function Groups() {
             {/* 昵称映射 */}
             <div className="glass rounded-2xl p-5">
               <div className="flex items-center justify-between mb-2">
-                <h3 className="font-bold text-ink-900">👥 昵称映射</h3>
+                <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="users" /> 昵称映射</h3>
                 <button className="btn-ghost !py-1 !px-3 text-xs" onClick={addNickname}>+ 加一条</button>
               </div>
               <p className="text-xs text-ink-800/60 mb-3">

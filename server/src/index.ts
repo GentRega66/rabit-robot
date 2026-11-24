@@ -147,6 +147,11 @@ app.get('/api/logs', (_req, res) => {
   res.json(logger.getHistory());
 });
 
+/** 首页统计：今日 @ 次数 / 回复条数（落盘，重启与跨天都准确） */
+app.get('/api/stats', (_req, res) => {
+  res.json(engine.stats.snapshot());
+});
+
 app.post('/api/compile-persona', (req, res) => {
   try {
     const persona = normalizePersona(req.body);

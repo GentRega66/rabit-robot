@@ -87,6 +87,12 @@ export interface MoodConfig {
   enabled: boolean;
 }
 
+export interface ReplyConfig {
+  mode: 'diving' | 'active';
+  probability: number;
+  keywords: string[];
+}
+
 export interface ProactiveConfig {
   enabled: boolean;
   checkIntervalMinutes: number;
@@ -161,6 +167,7 @@ export interface BotConfig {
   persona: Persona;
   mem0: Mem0Config;
   mood: MoodConfig;
+  reply: ReplyConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
   inner: InnerConfig;

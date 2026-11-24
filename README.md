@@ -3,12 +3,13 @@
 一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话和插件系统。
 
 - 🐧 QQ 群 / 频道机器人（官方 WebSocket 网关）
-- 🧠 长期记忆（Mem0）＋ 群聊上下文
+- 🧠 长期记忆（Mem0 + 本地 SQLite，可整体搬迁）
+- 💬 接话判定（关键词必回 + 概率抽样 + 模型拍板，不会句句插话）
 - 💗 情绪状态机（按人好感、五档情绪、随时间衰减）
-- 💬 主动搭话（群安静太久时自己开口）
+- 🫧 主动搭话（群安静太久时自己开口）
 - 👥 群聊管理（群印象、群黑话、昵称/称呼映射、暂停）
 - 🧩 插件系统（内置 / 外部插件 / DeepSeek Harness 工具插件）
-- 🎐 配置保存即热重载
+- 🎨 自绘 SVG 二次元图标 + 粉蓝主题控制台，保存即热重载
 
 ---
 
@@ -71,7 +72,8 @@ npm run dev:client   # 只启动前端
 | **LLM** | 添加 Provider（Base URL、协议、API Key），获取/填写模型，选激活模型 |
 | **人设** | 角色名、性格、说话风格、称呼与关系、示例对话 |
 | **记忆** | 开启 Mem0，选择 embedding 模型 |
-| **互动** | 情绪状态机、主动搭话的开关与参数 |
+| **互动** | 接话判定（潜水/活跃、概率、必回关键词）、情绪状态机、主动搭话 |
+| **内心** | 日记、自我进化草稿、核心记忆 |
 | **DSH** | 仅 DSH 转发模式需要 |
 | **插件** | 启用内置/外部插件、挂载 DSH 工具插件 |
 
@@ -129,6 +131,11 @@ mem0:
 mood:
   enabled: true
 
+reply:                    # 接话判定（没被 @ 时是否插话）
+  mode: diving            # diving=潜水（默认）| active=每条都让模型判断
+  probability: 0.08       # 潜水模式下，普通消息进入模型判定的概率
+  keywords: []            # 提到这些词必回；人设名字自动生效，无需重复填
+
 proactive:
   enabled: true
   checkIntervalMinutes: 10
@@ -167,20 +174,33 @@ dshPlugins:               # DeepSeek Harness 工具插件
 - **暂停**：暂停后该群不再回复（仍会记录消息）。
 - 群聊上下文：机器人会保留每个群最近 20 条全部消息，用来理解“别人在聊什么”。
 
-### 4.3 长期记忆（Mem0）
+### 4.3 接话判定（什么时候才开口）
+
+机器人在群里**不是每条都接**，判定顺序如下：
+
+1. **被 @ → 必回**
+2. 硬跳过：太短、纯表情、纯命令、纯链接
+3. **命中必回关键词**（人设名字自动算在内，另可在「互动」页追加如「小爱、艾米」）→ 必回
+4. 潜水模式：按概率抽样（默认 **8%**），抽中才进入下一步；活跃模式则每条都进
+5. **模型拍板**：只输出 `REPLY` / `SKIP` 一个词（`max_tokens=4`，几乎零成本）
+
+模型 prompt 的默认倾向是「不接」，只有被叫到、被提问、或话题确实相关才回。想让机器人更安静就调低概率，想更活泼就切「活跃」。
+
+### 4.4 长期记忆（Mem0）
 
 - 开启后，机器人会按用户/群隔离地存取记忆，回复时自动召回相关记忆。
-- 「记忆」页可查看、搜索、按用户/群筛选、删除记忆。
-- 抽取语言由记忆模型决定，可能中英混杂。
+- 「记忆」页可查看、语义搜索、按用户/群筛选、分页浏览、删除。
+- 数据全部落在 `server/data/mem0/`：`vectors.db` + `vectors_entities.db` + `history.db`，**整个目录拷走即可迁移**。
+- 从 DSH / surfcore 迁移旧记忆：`server/scripts/run-migrate.ts` 读取 `memory-card-full.jsonl` 写入 Mem0；导入后把 `agent_id` 改挂到当前群 openid，群聊里才能召回。
 
-### 4.4 情绪与主动搭话
+### 4.5 情绪与主动搭话
 
 - 每条消息会异步做一次轻量情绪判定，维护「心情 / 压力 / 疲惫」和**按人分开的好感**。
 - 五档情绪：日常、低落、生气、撒娇、困倦；长时间没人说话会衰减回基线。
 - 主动搭话只在满足条件时触发：白天时段、群安静足够久、距离上次发言超过冷却时间、当天次数未超限。
 - 参数都在「配置 → 互动」里。
 
-### 4.5 插件
+### 4.6 插件
 
 插件中心（`/plugins`）支持：
 
@@ -211,7 +231,7 @@ export const plugin = {
 export default plugin;
 ```
 
-### 4.6 DeepSeek Harness 工具插件
+### 4.7 DeepSeek Harness 工具插件
 
 可以把 DSH 市场的 **tool 型插件**挂载给机器人，让模型在聊天中自动调用工具：
 
@@ -219,7 +239,7 @@ export default plugin;
    ```bash
    npm install <插件包名>
    ```
-2. 打开「插件中心」→「🐋 DeepSeek Harness 工具插件」→ 添加包名 → 启用。
+2. 打开「插件中心」→「DeepSeek Harness 工具插件」→ 添加包名 → 启用。
 
 限制：
 
@@ -232,12 +252,15 @@ export default plugin;
 
 | 页面 | 用途 |
 | --- | --- |
-| **仪表盘** | 运行模式、模型、插件数、今日消息、最近日志 |
+| **仪表盘** | 运行模式、模型、插件数、今日 @消息、最近日志 |
 | **群聊** | 群印象、黑话、昵称/称呼、暂停、自动整理归档 |
-| **记忆** | 查看 / 搜索 / 删除 Mem0 记忆 |
-| **配置** | QQ、LLM、人设、记忆、互动、DSH、插件、高级设置 |
+| **记忆** | 查看 / 语义搜索 / 分页 / 删除 Mem0 记忆 |
+| **内心** | 日记（带锁）、自我进化草稿、核心记忆 |
+| **配置** | 运行模式、QQ、模型、识图、人格、记忆、互动、内心、DSH、插件、高级 |
 | **插件中心** | 插件启停、添加外部插件、DSH 工具插件、开发指南 |
 | **日志** | WebSocket 实时日志、级别过滤、自动滚动 |
+
+> 「今日 @消息」由后端统计并落盘（`server/data/stats.json`），重启不丢、按本地时区跨天归零；只统计群/频道里真正 @ 到她的消息，私聊不计入。
 
 ---
 
@@ -246,9 +269,15 @@ export default plugin;
 **Q：机器人不回消息？**
 
 - 先确认日志里出现 `机器人在线 ✨`。
-- 群聊默认只推送 @ 机器人的消息；不 @ 时是否回复由模型「读空气」决定。
+- 没被 @ 时是否接话由「接话判定」决定：潜水模式默认只有 8% 概率进入模型判定，命中关键词（人设名字）才必回。
 - 想在群里看到所有消息（并理解他人聊天），需在开放平台开启「接收所有消息」。
 - 检查该群是否被暂停。
+
+**Q：机器人话太多，几乎每条都接？**
+
+- 「配置 → 互动 → 接话判定」把概率调低（如 3–5%），或确认模式是「潜水」。
+- 必回关键词只保留真正的称呼，别把常用词写进去。
+- 想彻底安静可以先关掉「主动搭话」，再把概率设为 0（此时只有 @ 和关键词会触发）。
 
 **Q：两台电脑同时跑同一个机器人，回复重复 / 发消息失败？**
 
@@ -311,10 +340,45 @@ npm run build        # 构建前后端
 npm run start        # 启动后端（默认 7788）
 ```
 
-- 前端产物在 `client/dist`，用 Nginx / Caddy 等静态托管，并把 `/api` 与 `/ws` 反向代理到后端。
+生产模式下后端会直接托管 `client/dist`，只开一个端口（默认 7788）即可访问控制台，无需再跑 Vite。
+
+- 前端产物在 `client/dist`，也可以交给 Nginx / Caddy 静态托管，并把 `/api` 与 `/ws` 反向代理到后端。
 - 内置插件以 TypeScript 文件动态加载，生产环境建议使用 **Node 24**（原生类型剥离），或用 `tsx` 运行后端。
-- 后端建议用 PM2 / systemd / Docker 守护；`plugins/`、`server/data/` 需要持久化。
-- 建议只对外暴露前端，后端 `7788` 不直接公网开放。
+- 后端建议用 PM2 / systemd / launchd / Docker 守护；`plugins/`、`server/data/` 需要持久化。
+
+### 8.1 macOS 常驻（launchd）
+
+```bash
+npm run build
+
+cat > ~/Library/LaunchAgents/com.rabbitrobot.server.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.rabbitrobot.server</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/local/bin/node</string><string>dist/index.js</string>
+  </array>
+  <key>WorkingDirectory</key><string>/ABSOLUTE/PATH/New Bot/server</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>/ABSOLUTE/PATH/New Bot/server/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>/ABSOLUTE/PATH/New Bot/server/logs/launchd.err.log</string>
+</dict></plist>
+EOF
+
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.rabbitrobot.server.plist
+```
+
+- 开机/登录自动启动；进程崩溃（非 0 退出）5 秒后自动拉起。
+- `KeepAlive` 用 `SuccessfulExit=false`：页面上点「停止服务」（正常退出 0）**会真正停住**，不会被拉起。
+- 改完代码后：`npm run build && launchctl kickstart -k gui/$(id -u)/com.rabbitrobot.server`
+- 彻底停止：`launchctl bootout gui/$(id -u)/com.rabbitrobot.server`
+
+### 8.2 公网安全
+
+- 建议只对外暴露前端/控制台入口，后端端口不要直接公网开放。
+- 控制台会接触 API Key 与 AppSecret，务必配置访问控制（如反向代理 Basic Auth / 仅内网访问）。
 
 ---
 
@@ -326,6 +390,7 @@ rabbit-robot/
 │   ├── src/
 │   │   ├── index.ts            # REST + WebSocket 入口
 │   │   ├── engine.ts           # 消息分发核心
+│   │   ├── should-reply.ts     # 接话判定（闸门 + LLM REPLY/SKIP）
 │   │   ├── qq-client.ts        # QQ 网关 / 发送消息
 │   │   ├── qq-adapter.ts       # 事件解析（@、昵称、引用）
 │   │   ├── adapters.ts         # 本地 LLM / DSH 适配器
@@ -333,15 +398,21 @@ rabbit-robot/
 │   │   ├── persona-compiler.ts # 人设 → System Prompt
 │   │   ├── mood.ts             # 情绪状态机
 │   │   ├── proactive.ts        # 主动搭话
+│   │   ├── inner-life.ts       # 日记 / 自我进化 / 核心记忆
 │   │   ├── mem0-client.ts      # 长期记忆
 │   │   ├── group-store.ts      # 群配置
 │   │   ├── group-digest.ts     # 群印象 / 黑话整理
+│   │   ├── stats.ts            # 每日统计（@ 次数 / 回复数）
 │   │   ├── dsh-bridge.ts       # DSH 工具插件桥接
 │   │   ├── plugin-manager.ts   # 插件加载
 │   │   └── plugins/            # 内置插件
-│   ├── data/                   # 记忆、情绪、群配置（运行时生成）
+│   ├── scripts/                # 迁移 / 验证脚本
+│   ├── data/                   # 记忆、情绪、群配置、统计（运行时生成）
 │   └── config.local.yaml       # 本地配置（不入库）
-├── client/                     # React + Tailwind 控制台
+├── client/
+│   └── src/
+│       ├── components/NavIcon.tsx  # 自绘 SVG 图标（24×24，35 个）
+│       └── pages/                  # 仪表盘/群聊/记忆/内心/配置/插件/日志
 ├── plugins/                    # 外部插件
 ├── vendor/dsh-tools-shim/      # DSH 工具定义兼容层
 └── README.md

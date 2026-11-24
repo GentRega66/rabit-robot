@@ -294,6 +294,16 @@ export interface InnerConfig {
   readerIds: string[];
 }
 
+// ================== 接话闸门 ==================
+export interface ReplyConfig {
+  /** diving=潜水（默认只在被叫/命中关键词/抽中概率时才进入判定）；active=活跃（每条都判定） */
+  mode: 'diving' | 'active';
+  /** 潜水模式下，普通消息进入 LLM 判定的概率 0-1 */
+  probability: number;
+  /** 提到这些词必定接话（人设名字会自动算在内） */
+  keywords: string[];
+}
+
 // ================== 全量配置 ==================
 export interface BotConfig {
   server: { port: number; host: string };
@@ -308,6 +318,8 @@ export interface BotConfig {
   persona: Persona;
   mem0: Mem0Config;
   mood: MoodConfig;
+  /** 接话闸门：决定哪些群消息值得进入 LLM 判定 */
+  reply: ReplyConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
   inner: InnerConfig;

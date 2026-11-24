@@ -1,11 +1,12 @@
-import type { ChatMessage, Persona, LLMProvider, TranscriptLine } from './types.js';
+import type { ChatMessage, Persona, LLMProvider, TranscriptLine, ReplyConfig } from './types.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
 
 /**
  * 接话判定 —— 让 LLM 自己判断要不要接
  *
- * 两层：
+ * 三层：
+ *   0. 闸门（见 replyGate）：关键词必回 / 潜水模式概率抽样
  *   1. 硬跳过（必不回，零成本）：太短/纯表情/命令/纯链接/机器人自己发的
  *   2. LLM 判定（几乎零成本，只输出 1 token）：REPLY 或 SKIP
  *
@@ -17,6 +18,37 @@ import { logger } from './logger.js';
 export interface ShouldReplyResult {
   reply: boolean;
   reason: string;
+}
+
+// ========== 第 0 层：接话闸门 ==========
+
+export type GateDecision =
+  | { action: 'reply'; reason: string }
+  | { action: 'skip'; reason: string }
+  | { action: 'decide'; reason: string };
+
+/**
+ * 先过闸门，决定要不要真的花钱调 LLM 判定：
+ *   - 硬跳过（太短/表情/命令/链接）→ skip
+ *   - 命中人设名字或自定义关键词 → reply（必回）
+ *   - active 模式 → decide（每条都交给 LLM）
+ *   - diving 模式 → 概率命中才 decide，否则 skip
+ */
+export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona): GateDecision {
+  const hs = hardSkip(msg.content);
+  if (hs) return { action: 'skip', reason: hs.reason };
+
+  const keywords = [persona?.name, ...(gate.keywords ?? [])]
+    .map((k) => k?.trim())
+    .filter((k): k is string => !!k);
+  const hit = keywords.find((k) => msg.content.includes(k));
+  if (hit) return { action: 'reply', reason: `keyword:${hit}` };
+
+  if (gate.mode === 'active') return { action: 'decide', reason: 'mode:active' };
+
+  const p = Math.min(1, Math.max(0, gate.probability ?? 0));
+  if (Math.random() < p) return { action: 'decide', reason: `lottery:${p}` };
+  return { action: 'skip', reason: `lottery-miss:${p}` };
 }
 
 // ========== 第一层：硬跳过（零成本） ==========
@@ -43,14 +75,19 @@ const DECIDE_SYSTEM_PROMPT = `你是群里的常驻成员「{{persona_name}}」�
 
 判断：这条消息，你要不要顺口接一句？
 
-**默认倾向于接**：群里正常闲聊、吐槽、提问、分享情绪、有人提到你（名字/身份/爱好）、气氛冷下来时，都算可以接。
-你接话是为了参与聊天，不是为了回答每个问题，所以哪怕只是附和一句也可以。
+**默认不接**：你只是群里的普通成员，不是每条消息的客服。没人叫你、话题跟你无关时，安静看着就好。
 
-**可以不接**：
-- 明显是两个人之间的私密对话，或有人说"别管""不是问你"
-- 消息里 @ 的是别人而不是你，内容也明显是冲那个人说的
+**只有这些情况才 REPLY**：
+- 有人叫你的名字、昵称，或明显在跟你说话
+- 话题正好是你熟悉/喜欢的领域，而且你有具体想说的
+- 有人在向你提问，或气氛冷场且你确实能自然接一句
+
+**其余一律 SKIP**，尤其是：
+- 别人之间的私密对话，或有人说"别管""不是问你"
+- 消息里 @ 的是别人而不是你
 - 纯链接、纯表情、纯命令、系统消息
-- 你刚刚已经连着说了好几条，再插话会刷屏
+- 你拿不准该说什么、硬接会显得突兀
+- 你刚刚已经连着说了好几条
 
 只输出一个单词：REPLY 或 SKIP。不要解释，不要加别的。`;
 

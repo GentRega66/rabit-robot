@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type Mem0Memory } from '../api';
+import { Icon } from '../components/NavIcon';
 
 type Mode = 'ping' | 'list' | 'search';
 
@@ -82,7 +83,10 @@ export default function Memories() {
     <div className="flex flex-col h-full min-h-0 gap-4">
       <div className="flex items-center justify-between flex-wrap gap-3 shrink-0">
         <div>
-          <h2 className="text-xl font-bold text-ink-900">🧠 记忆管理（Mem0）</h2>
+          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
+            <Icon name="memories" />
+            记忆管理（Mem0）
+          </h2>
           <p className="text-sm text-ink-800/60">
             让机器人跨群跨用户记住事情。去「配置 → 记忆」填好 API Key 就会自动存储。
           </p>
@@ -91,7 +95,7 @@ export default function Memories() {
           <span className={`chip ${enabled ? 'bg-sky2-300/60 text-sky2-600' : 'bg-sakura-300/60 text-sakura-500'}`}>
             {enabled ? '✓ 已启用' : '未启用'}
           </span>
-          <button className="btn-ghost text-xs" onClick={runPing}>🔌 测试连通</button>
+          <button className="btn-ghost text-xs" onClick={runPing}><Icon name="plug" /> 测试连通</button>
         </div>
       </div>
 
@@ -106,12 +110,12 @@ export default function Memories() {
         <div className="flex gap-2">
           <button
             onClick={() => setMode('list')}
-            className={`px-3 py-1.5 rounded-xl text-sm ${mode === 'list' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
-          >📚 列出全部</button>
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm ${mode === 'list' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
+          ><Icon name="list" /> 列出全部</button>
           <button
             onClick={() => setMode('search')}
-            className={`px-3 py-1.5 rounded-xl text-sm ${mode === 'search' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
-          >🔎 语义搜索</button>
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm ${mode === 'search' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
+          ><Icon name="search" /> 语义搜索</button>
         </div>
 
         <div className="grid md:grid-cols-4 gap-3">
@@ -144,11 +148,11 @@ export default function Memories() {
         </div>
 
         <div className="flex gap-2">
-          {mode === 'list' && <button className="btn-primary" onClick={() => runList(1)}>📚 列出</button>}
+          {mode === 'list' && <button className="btn-primary" onClick={() => runList(1)}><Icon name="list" /> 列出</button>}
           {mode === 'search' && (
-            <button className="btn-primary" disabled={!query} onClick={runSearch}>🔎 搜索</button>
+            <button className="btn-primary" disabled={!query} onClick={runSearch}><Icon name="search" /> 搜索</button>
           )}
-          <button className="btn-ghost" onClick={clearAll}>🗑️ 清空当前范围</button>
+          <button className="btn-ghost" onClick={clearAll}><Icon name="trash" /> 清空当前范围</button>
         </div>
       </div>
 
@@ -166,7 +170,7 @@ export default function Memories() {
         <div className="flex-1 min-h-0 overflow-y-auto pr-1">
           {loading && <div className="text-center py-12 text-ink-800/50">加载中…</div>}
           {!loading && mode === 'ping' && (
-            <div className="text-center py-12 text-ink-800/50">点「🔌 测试连通」按钮检查 Mem0 云端</div>
+            <div className="text-center py-12 text-ink-800/50">点「测试连通」按钮检查 Mem0 云端</div>
           )}
           {!loading && mode !== 'ping' && results.length === 0 && (
             <div className="text-center py-12 text-ink-800/50">

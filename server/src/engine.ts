@@ -10,7 +10,7 @@ import { Mem0Client } from './mem0-client.js';
 import { MoodStore } from './mood.js';
 import { ProactiveChatter } from './proactive.js';
 import { compilePersona } from './persona-compiler.js';
-import { shouldReplyLLM } from './should-reply.js';
+import { shouldReplyLLM, replyGate } from './should-reply.js';
 import { describeImages } from './vision.js';
 import { getActiveProvider } from './config.js';
 import { BUILTIN_PLUGIN_DIR } from './paths.js';
@@ -19,6 +19,7 @@ import { DiaryStore } from './diary.js';
 import { EvolutionStore } from './evolution.js';
 import { CoreMemoryStore } from './core-memory.js';
 import { InnerLife } from './inner-life.js';
+import { StatsStore } from './stats.js';
 import { logger } from './logger.js';
 
 /**
@@ -31,6 +32,8 @@ export class NewBotEngine {
   private adapter!: ChatAdapter;
   private ctx!: BotContext;
   public groupStore = new GroupStore();
+  /** 每日统计（@ 次数 / 回复条数） */
+  public stats = new StatsStore();
   public mem0!: Mem0Client;
   public mood!: MoodStore;
   private proactive!: ProactiveChatter;
@@ -229,6 +232,9 @@ export class NewBotEngine {
     // 主动搭话：记录活跃时间和最近的聊天上下文
     this.proactive?.noteUserMessage(msg, key);
 
+    // 每日统计：只算群/频道里真正 @ 到她的消息（私聊的 atBot 是内部标记，不计入）
+    if (msg.atBot && (msg.groupOpenid || msg.guildId)) this.stats.incAt();
+
     // 最近群聊快照（不含当前这条），用于接话判定和回复上下文
     const recent = (key ? this.transcripts.get(key) : undefined) ?? [];
     if (key) {
@@ -255,24 +261,32 @@ export class NewBotEngine {
 
     // ===== 4. 主动回复 =====
     //   - 被 @ 必回
-    //   - 没被 @ → 让 LLM 判断要不要接（硬跳过 + LLM 极简判定，只输出 REPLY/SKIP）
+    //   - 没被 @ → 先过闸门（关键词必回 / 潜水概率抽样），通过了才让 LLM 判定
     let willReply = msg.atBot;
     let replyReason = msg.atBot ? 'atBot' : '';
 
     if (!willReply) {
-      const provider = getActiveProvider(this.config) ?? undefined;
-      const decision = await shouldReplyLLM(
-        provider,
-        this.config.activeLLM.modelId,
-        msg,
-        this.config.persona,
-        recent,
-      );
-      if (decision.reply) {
+      const gate = replyGate(msg, this.config.reply, this.config.persona);
+      if (gate.action === 'reply') {
         willReply = true;
-        replyReason = decision.reason;
+        replyReason = gate.reason;
+      } else if (gate.action === 'skip') {
+        logger.debug(`[engine] 闸门跳过 (${gate.reason}): "${msg.content.slice(0, 40)}"`);
       } else {
-        logger.debug(`[engine] 判定不接话 (${decision.reason}): "${msg.content.slice(0, 40)}"`);
+        const provider = getActiveProvider(this.config) ?? undefined;
+        const decision = await shouldReplyLLM(
+          provider,
+          this.config.activeLLM.modelId,
+          msg,
+          this.config.persona,
+          recent,
+        );
+        if (decision.reply) {
+          willReply = true;
+          replyReason = decision.reason;
+        } else {
+          logger.debug(`[engine] 判定不接话 (${decision.reason}): "${msg.content.slice(0, 40)}"`);
+        }
       }
     }
 
@@ -283,6 +297,7 @@ export class NewBotEngine {
     const reply = await this.adapter.handle(msg, this.ctx, recent);
     if (reply) {
       await this.sendReply(reply);
+      this.stats.incReply();
       this.proactive?.noteBotReply(key);
       this.noteBotForMemory(key, reply.content);
       // 内心生活：反思这轮对话，决定要不要写日记 / 进化草稿 / 核心记忆（异步，不阻塞）

@@ -1,18 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type LogEntry, type BotConfig } from '../api';
+import { Icon, type IconName } from '../components/NavIcon';
 
 interface Props { ws: WebSocket | null }
 
 export default function Dashboard({ ws }: Props) {
   const [config, setConfig] = useState<BotConfig | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const msgCount = useRef(0);
-  const [stats, setStats] = useState({ today: 0, plugins: 0 });
+  const [stats, setStats] = useState({ atMessages: 0, replies: 0 });
 
   useEffect(() => {
     api<BotConfig>('/api/config').then(setConfig).catch(() => {});
     api<LogEntry[]>('/api/logs').then((arr) => setLogs(arr.slice(-20))).catch(() => {});
+  }, []);
+
+  // 今日统计走后端（落盘，重启不丢），前端每 20 秒同步一次
+  useEffect(() => {
+    const load = () =>
+      api<{ atMessages: number; replies: number }>('/api/stats').then(setStats).catch(() => {});
+    load();
+    const timer = setInterval(load, 20000);
+    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -22,10 +31,6 @@ export default function Dashboard({ ws }: Props) {
         const d = JSON.parse(ev.data);
         if (d.type === 'log') {
           setLogs((prev) => [...prev, d.data].slice(-30));
-          if (d.data.message.includes('@消息')) {
-            msgCount.current += 1;
-            setStats((s) => ({ ...s, today: msgCount.current }));
-          }
         }
       } catch {}
     };
@@ -49,7 +54,10 @@ export default function Dashboard({ ws }: Props) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-ink-900">🌸 仪表盘</h2>
+        <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
+          <Icon name="gauge" />
+          仪表盘
+        </h2>
         <p className="text-sm text-ink-800/60">一眼看完运行状态</p>
       </div>
 
@@ -67,7 +75,7 @@ export default function Dashboard({ ws }: Props) {
                 {config ? `${config.activeLLM.providerId}/${config.activeLLM.modelId}` : '模型加载中…'}
               </span>
               <span className="chip bg-white/70 border border-cream-300/60 text-ink-800">
-                🧩 {config?.plugins.enable.length ?? 0} 个插件
+                <Icon name="plugins" /> {config?.plugins.enable.length ?? 0} 个插件
               </span>
             </div>
           </div>
@@ -84,37 +92,37 @@ export default function Dashboard({ ws }: Props) {
       {/* 数据卡片 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
-          icon="🚀"
+          icon="mode"
           label="运行模式"
           value={modeLabel}
           accent={modeColor}
         />
         <StatCard
-          icon="🤖"
+          icon="robot"
           label="模型"
           value={config?.mode === 'local' ? `${config.activeLLM.providerId || '—'}/${config.activeLLM.modelId || '—'}` : 'DSH 侧'}
           accent="from-cream-200 to-sky2-300"
         />
         <StatCard
-          icon="🧩"
+          icon="plugins"
           label="已启用插件"
           value={String(config?.plugins.enable.length ?? 0)}
           accent="from-sakura-300 to-cream-200"
         />
         <StatCard
-          icon="💌"
+          icon="bubble"
           label="今日 @消息"
-          value={String(stats.today)}
+          value={String(stats.atMessages)}
           accent="from-sky2-300 to-sakura-400"
         />
       </div>
 
       {/* 快速操作 */}
       <div className="glass rounded-2xl p-5 flex flex-wrap items-center gap-3">
-        <button className="btn-primary" onClick={restart}>🔄 重启机器人</button>
-        <Link className="btn-ghost" to="/config">⚙️ 前往配置</Link>
-        <Link className="btn-ghost" to="/plugins">🧩 插件管理</Link>
-        <Link className="btn-ghost" to="/logs">📜 查看日志</Link>
+        <button className="btn-primary" onClick={restart}><Icon name="refresh" /> 重启机器人</button>
+        <Link className="btn-ghost" to="/config"><Icon name="config" /> 前往配置</Link>
+        <Link className="btn-ghost" to="/plugins"><Icon name="plugins" /> 插件管理</Link>
+        <Link className="btn-ghost" to="/logs"><Icon name="logs" /> 查看日志</Link>
         <div className="ml-auto text-xs text-ink-800/60">
           监听 <b>{config?.server.host}:{config?.server.port}</b> ·
           QQ Sandbox: <b>{String(config?.qq.sandbox)}</b>
@@ -125,10 +133,10 @@ export default function Dashboard({ ws }: Props) {
       <div className="glass rounded-2xl px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
         <span className="text-ink-800/60">互动能力</span>
         <span className={`chip ${config?.mood.enabled ? 'bg-sakura-300/50 text-sakura-500' : 'bg-gray-100 text-gray-500'}`}>
-          💗 情绪状态机 · {config?.mood.enabled ? '已启用' : '已关闭'}
+          <Icon name="heart" /> 情绪状态机 · {config?.mood.enabled ? '已启用' : '已关闭'}
         </span>
         <span className={`chip ${config?.proactive.enabled ? 'bg-sky2-300/50 text-sky2-600' : 'bg-gray-100 text-gray-500'}`}>
-          🫧 主动搭话 · {config?.proactive.enabled ? `每 ${config.proactive.checkIntervalMinutes} 分钟扫描` : '已关闭'}
+          <Icon name="bubble" /> 主动搭话 · {config?.proactive.enabled ? `每 ${config.proactive.checkIntervalMinutes} 分钟扫描` : '已关闭'}
         </span>
         <Link className="ml-auto text-sky2-600 hover:underline" to="/config">调整 →</Link>
       </div>
@@ -136,7 +144,10 @@ export default function Dashboard({ ws }: Props) {
       {/* 最近日志 */}
       <div>
         <div className="flex items-center justify-between mb-2">
-          <h3 className="font-semibold text-ink-900">📜 最近日志</h3>
+          <h3 className="font-semibold text-ink-900 inline-flex items-center gap-1.5">
+            <Icon name="logs" />
+            最近日志
+          </h3>
           <span className="text-xs text-ink-800/50">实时推送</span>
         </div>
         <div className="glass rounded-2xl p-4 max-h-80 overflow-y-auto font-mono text-xs space-y-1">
@@ -156,11 +167,11 @@ export default function Dashboard({ ws }: Props) {
   );
 }
 
-function StatCard({ icon, label, value, accent }: { icon: string; label: string; value: string; accent: string }) {
+function StatCard({ icon, label, value, accent }: { icon: IconName; label: string; value: string; accent: string }) {
   return (
     <div className="glass rounded-2xl p-5 relative overflow-hidden">
       <div className={`absolute -top-8 -right-8 w-28 h-28 rounded-full bg-gradient-to-br ${accent} opacity-40 blur-2xl`} />
-      <div className="text-2xl mb-1">{icon}</div>
+      <div className="mb-1 text-sakura-500"><Icon name={icon} /></div>
       <div className="text-xs text-ink-800/60">{label}</div>
       <div className="mt-1 text-lg font-bold text-ink-900 truncate">{value}</div>
     </div>

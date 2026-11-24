@@ -52,6 +52,11 @@ export const schema = z.object({
   mood: z.object({
     enabled: z.boolean().default(true),
   }).default({ enabled: true }),
+  reply: z.object({
+    mode: z.enum(['diving', 'active']).default('diving'),
+    probability: z.number().min(0).max(1).default(0.08),
+    keywords: z.array(z.string()).default([]),
+  }).default({ mode: 'diving', probability: 0.08, keywords: [] }),
   proactive: z.object({
     enabled: z.boolean().default(true),
     checkIntervalMinutes: z.number().min(1).max(120).default(10),
