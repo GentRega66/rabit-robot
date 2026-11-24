@@ -3,22 +3,25 @@
  *
  * 工作目录隔离在 data/sync-workspace/，每次 push/pull 前清空重建，保证提交纯净。
  * 凭证策略：SSH 地址自动找 ~/.ssh/id_ed25519 / id_rsa（显式 -i 指定）；
- *           HTTPS 地址的 token 通过 `https://oauth2:token@host` 形式内联。
+ *           HTTPS 地址用「账号:Token」内联，账号可留空（依次尝试 oauth2 / token 作账号 / x-access-token）。
+ *           Token 存在配置里，自动推送也能用；日志中的凭证一律打码。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import yaml from 'yaml';
 import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 import type { BotConfig } from './types.js';
 import type { NewBotEngine } from './engine.js';
+import { saveConfig } from './config.js';
 
 export interface PushOptions {
   remote?: string;
   branch?: string;
+  username?: string;
   token?: string;
   includeConfig?: boolean;
   message?: string;
@@ -60,9 +63,10 @@ export class GitSyncer {
     const cfg = this.getConfig();
     const remote = (opts.remote ?? cfg.sync?.remote ?? '').trim();
     const branch = (opts.branch ?? cfg.sync?.branch ?? 'main').trim();
-    const token = opts.token?.trim();
+    const token = (opts.token ?? cfg.sync?.token ?? '').trim() || undefined;
+    const username = (opts.username ?? cfg.sync?.username ?? '').trim() || undefined;
     const includeConfig = opts.includeConfig ?? false;
-    return this.doPush({ remote, branch, token, includeConfig, message: opts.message });
+    return this.doPush({ remote, branch, token, username, includeConfig, message: opts.message });
   }
 
   /** 从远端仓库拉取并恢复到本地磁盘 + 知识库 SQLite */
@@ -70,8 +74,9 @@ export class GitSyncer {
     const cfg = this.getConfig();
     const remote = (opts.remote ?? cfg.sync?.remote ?? '').trim();
     const branch = (opts.branch ?? cfg.sync?.branch ?? 'main').trim();
-    const token = opts.token?.trim();
-    return this.doPull({ remote, branch, token });
+    const token = (opts.token ?? cfg.sync?.token ?? '').trim() || undefined;
+    const username = (opts.username ?? cfg.sync?.username ?? '').trim() || undefined;
+    return this.doPull({ remote, branch, token, username });
   }
 
   /** 启动/重启自动推送定时器。engine 启动成功后 & reloadConfig 时都要调一次。 */
@@ -123,7 +128,7 @@ export class GitSyncer {
   // ==================== push 实现 ====================
 
   private async doPush(ctx: {
-    remote: string; branch: string; token?: string; includeConfig: boolean; message?: string;
+    remote: string; branch: string; token?: string; username?: string; includeConfig: boolean; message?: string;
   }): Promise<SyncResult> {
     const { remote, branch } = ctx;
     const logs: string[] = [];
@@ -159,11 +164,11 @@ export class GitSyncer {
       this.writeGitignore(wp);
       this.writeReadme(wp);
 
-      const { git, effectiveRemote } = this.prepareGit(wp, remote, branch, ctx.token, log);
+      const { git, candidates } = this.prepareGit(wp, remote, branch, ctx.token, ctx.username, log);
 
       git(['init', '-b', branch]);
       this.ensureGitUser(wp);
-      git(['config', 'core.sshCommand', shq(this.buildSshCmd(remote))]);
+      git(['config', 'core.sshCommand', this.buildSshCmd(remote)]);
 
       git(['add', '-A']);
       const hasChanges = git(['status', '--porcelain']).split('\n').some((l) => l.trim());
@@ -172,40 +177,45 @@ export class GitSyncer {
         log('没有变化，跳过 commit');
       } else {
         const msg = ctx.message ?? `📦 Rabbit Robot 数据同步 ${new Date().toISOString()}`;
-        git(['commit', '-m', shq(msg)]);
+        git(['commit', '-m', msg]);
         result.commit = git(['rev-parse', 'HEAD']).slice(0, 7);
         log(`✓ commit ${result.commit}`);
       }
 
-      // push：先尝试 merge 远端历史，再 push；merge 失败则 force-with-lease 兜底
-      let pushed = false;
-      try {
-        git(['remote', 'remove', 'origin']);
-      } catch { /* 忽略 */ }
-      git(['remote', 'add', 'origin', shq(effectiveRemote)]);
-
-      try {
-        git(['fetch', 'origin', shq(branch)]);
+      // push：先尝试 merge 远端历史，再 push；merge 失败则 force-with-lease 兜底。
+      // HTTPS 多组凭证（oauth2 / token 作为账号 / x-access-token）逐个尝试。
+      this.withAuthFallback(candidates, log, (remoteUrl) => {
         try {
-          git(['merge', `origin/${branch}`, '--allow-unrelated-histories', '-X', 'ours', '-m', shq('merge remote')]);
-          log('✓ 已合并远端历史');
-        } catch {
-          try { git(['reset', '--hard', 'HEAD']); } catch { /* 忽略 */ }
-          try { git(['merge', '--abort']); } catch { /* 忽略 */ }
-          log('⚠ merge 冲突，改用 force-with-lease');
-        }
-      } catch (e: any) {
-        log(`远端 fetch/merge 跳过（空仓库）: ${(e?.message ?? '').slice(-150)}`);
-      }
+          git(['remote', 'remove', 'origin']);
+        } catch { /* 忽略 */ }
+        git(['remote', 'add', 'origin', remoteUrl]);
 
-      try {
-        git(['push', '-u', 'origin', shq(branch)]);
-        pushed = true;
-      } catch {
-        git(['push', '-u', '--force-with-lease', 'origin', shq(branch)]);
-        pushed = true;
-      }
-      if (pushed) log(`✓ 已推送到 origin/${branch}`);
+        try {
+          git(['fetch', 'origin', branch]);
+          try {
+            git(['merge', `origin/${branch}`, '--allow-unrelated-histories', '-X', 'ours', '-m', 'merge remote']);
+            log('✓ 已合并远端历史');
+          } catch {
+            try { git(['reset', '--hard', 'HEAD']); } catch { /* 忽略 */ }
+            try { git(['merge', '--abort']); } catch { /* 忽略 */ }
+            log('⚠ merge 冲突，改用 force-with-lease');
+          }
+        } catch (e: any) {
+          const msg = String(e?.message ?? e);
+          // 认证类错误要往上抛，交给 fallback 换凭证；其他（空仓库）忽略
+          if (/Authentication failed|could not read Username|terminal prompts disabled|HTTP 40[13]|Invalid username or password|Invalid credentials|Permission denied/i.test(msg)) {
+            throw e;
+          }
+          log(`远端 fetch/merge 跳过（空仓库）: ${msg.slice(-150)}`);
+        }
+
+        try {
+          git(['push', '-u', 'origin', branch]);
+        } catch {
+          git(['push', '-u', '--force-with-lease', 'origin', branch]);
+        }
+      });
+      log(`✓ 已推送到 origin/${branch}`);
 
       result.ok = true;
       result.elapsed = Date.now() - t0;
@@ -225,7 +235,7 @@ export class GitSyncer {
 
   // ==================== pull 实现 ====================
 
-  private async doPull(ctx: { remote: string; branch: string; token?: string }): Promise<SyncResult> {
+  private async doPull(ctx: { remote: string; branch: string; token?: string; username?: string }): Promise<SyncResult> {
     const { remote, branch } = ctx;
     const logs: string[] = [];
     const t0 = Date.now();
@@ -242,13 +252,18 @@ export class GitSyncer {
 
       this.resetWorkdir();
       const wp = WORKDIR;
-      const { git, effectiveRemote } = this.prepareGit(wp, remote, branch, ctx.token, log);
+      const { git, candidates } = this.prepareGit(wp, remote, branch, ctx.token, ctx.username, log);
 
       git(['init', '-b', branch]);
       this.ensureGitUser(wp);
-      git(['config', 'core.sshCommand', shq(this.buildSshCmd(remote))]);
-      git(['remote', 'add', 'origin', shq(effectiveRemote)]);
-      git(['fetch', 'origin', shq(branch)]);
+      git(['config', 'core.sshCommand', this.buildSshCmd(remote)]);
+      this.withAuthFallback(candidates, log, (remoteUrl) => {
+        try {
+          git(['remote', 'remove', 'origin']);
+        } catch { /* 忽略 */ }
+        git(['remote', 'add', 'origin', remoteUrl]);
+        git(['fetch', 'origin', branch]);
+      });
       git(['reset', '--hard', `origin/${branch}`]);
       log('✓ 工作目录已重置为远端最新');
 
@@ -336,48 +351,100 @@ export class GitSyncer {
 
   // ==================== 私有：git 辅助 ====================
 
-  /** 构造 HTTPS/SSH 通用的 git 子进程 helper */
-  private prepareGit(wp: string, remote: string, _branch: string, token: string | undefined, log: (m: string) => void) {
+  /** 构造 HTTPS/SSH 通用的 git 子进程 helper；HTTPS 会给出多组凭证候选 */
+  private prepareGit(
+    wp: string,
+    remote: string,
+    _branch: string,
+    token: string | undefined,
+    username: string | undefined,
+    log: (m: string) => void,
+  ) {
     const gitEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) gitEnv[k] = v;
+    // 禁止 git 交互式索要账号密码（否则在后台会一直挂着）
+    gitEnv.GIT_TERMINAL_PROMPT = '0';
+    gitEnv.GCM_INTERACTIVE = 'never';
 
-    // HTTPS + token
     const isHttps = /^https?:\/\//i.test(remote);
-    let effectiveRemote = remote;
-    if (isHttps && token) {
+    const candidates: string[] = [];
+
+    if (isHttps) {
       const m = remote.match(/^(https?:\/\/)([^@\/]+@)?([^\/]+)(.*)$/i);
-      if (m) {
-        effectiveRemote = `${m[1]}oauth2:${encodeURIComponent(token)}@${m[3]}${m[4] ?? ''}`;
-        log('HTTPS token 已应用');
+      const clean = m ? `${m[1]}${m[3]}${m[4] ?? ''}` : remote;
+      const tk = (token ?? '').trim();
+      const user = (username ?? '').trim();
+      if (tk && m) {
+        // 常见平台都接受「账号:token」；没填账号时按平台习惯依次尝试
+        if (user) {
+          candidates.push(`${m[1]}${encodeURIComponent(user)}:${encodeURIComponent(tk)}@${m[3]}${m[4] ?? ''}`);
+        } else {
+          candidates.push(`${m[1]}oauth2:${encodeURIComponent(tk)}@${m[3]}${m[4] ?? ''}`);
+          candidates.push(`${m[1]}${encodeURIComponent(tk)}:@${m[3]}${m[4] ?? ''}`);
+          candidates.push(`${m[1]}x-access-token:${encodeURIComponent(tk)}@${m[3]}${m[4] ?? ''}`);
+        }
+        log(`HTTPS 凭证已应用（${user || 'oauth2'} + token）`);
+      } else if (tk) {
+        log('⚠ 远端地址格式无法内联 token，将匿名访问');
       }
-    }
-    if (!isHttps) {
+      // 无 token 时也尝试一次（公开仓库 / 系统凭证管理器里已有凭证）
+      candidates.push(clean);
+    } else {
       const homeKey = path.join(os.homedir(), '.ssh', 'id_ed25519');
       const rsaKey = path.join(os.homedir(), '.ssh', 'id_rsa');
       const keyFile = fs.existsSync(homeKey) ? homeKey : fs.existsSync(rsaKey) ? rsaKey : '';
       if (keyFile) log(`SSH 使用私钥：${keyFile}`);
       else if (!process.env.SSH_AUTH_SOCK) log('⚠ 未找到 SSH 私钥也无 agent');
+      candidates.push(remote);
     }
 
+    const mask = (s: string) => {
+      let out = s;
+      if (token) out = out.split(token).join('***');
+      for (const c of candidates) out = out.split(c).join(maskUrl(c));
+      return out.replace(/(\/\/)[^@\/\s]+@/g, '$1***@');
+    };
+
     const git = (args: string[]): string => {
-      const cmd = ['git', ...args];
-      log(`$ ${cmd.join(' ')}`);
+      // credential.helper 置空：避免 Windows 凭据弹窗阻塞后台同步
+      const full = ['-c', 'credential.helper=', ...args];
+      log(`$ ${mask(['git', ...full].join(' '))}`);
       try {
-        return execSync(cmd.join(' '), {
+        // execFileSync 直接传 argv，不经过 shell：Windows 的 cmd 不认单引号，避免参数被拆错
+        return execFileSync('git', full, {
           cwd: wp,
           encoding: 'utf-8',
           env: gitEnv,
           timeout: 90_000,
           stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
         }).trim();
       } catch (e: any) {
-        const stderr = e?.stderr ?? e?.message ?? String(e);
+        const stderr = mask(e?.stderr ?? e?.message ?? String(e));
         log(`✗ ${stderr}`);
         throw new Error(stderr.slice(-600));
       }
     };
 
-    return { git, effectiveRemote };
+    return { git, candidates };
+  }
+
+  /** 依次尝试凭证候选，认证类错误才换下一组 */
+  private withAuthFallback<T>(candidates: string[], log: (m: string) => void, fn: (remote: string) => T): T {
+    let lastErr: any;
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      try {
+        return fn(cand);
+      } catch (e: any) {
+        lastErr = e;
+        const msg = String(e?.message ?? e);
+        const isAuth = /Authentication failed|could not read Username|terminal prompts disabled|HTTP 40[13]|returned error: 40[13]|Invalid username or password|Invalid credentials|Permission denied/i.test(msg);
+        if (!isAuth || i === candidates.length - 1) throw e;
+        log(`⚠ 认证失败，换用下一组凭证重试（${i + 2}/${candidates.length}）`);
+      }
+    }
+    throw lastErr;
   }
 
   /** 生成 SSH 命令（含 -i 指向私钥） */
@@ -386,23 +453,25 @@ export class GitSyncer {
     const homeKey = path.join(os.homedir(), '.ssh', 'id_ed25519');
     const rsaKey = path.join(os.homedir(), '.ssh', 'id_rsa');
     const keyFile = fs.existsSync(homeKey) ? homeKey : fs.existsSync(rsaKey) ? rsaKey : '';
+    // git 会用 sh 执行 core.sshCommand，Windows 路径要转正斜杠再加引号
     return keyFile
-      ? `ssh -o StrictHostKeyChecking=accept-new -i ${keyFile}`
+      ? `ssh -o StrictHostKeyChecking=accept-new -i "${keyFile.replace(/\\/g, '/')}"`
       : 'ssh -o StrictHostKeyChecking=accept-new';
   }
 
   /** 保证 git 有 user.name / user.email（从全局读，读不到就用默认） */
   private ensureGitUser(wp: string) {
-    let email = '';
-    let name = '';
-    try {
-      email = execSync('git config --global user.email', { encoding: 'utf-8', timeout: 5000 }).trim();
-      name = execSync('git config --global user.name', { encoding: 'utf-8', timeout: 5000 }).trim();
-    } catch { /* 忽略 */ }
-    if (!email) email = 'rabbit@local';
-    if (!name) name = 'Rabbit Robot';
-    execSync(`git config user.name ${shq(name)}`, { cwd: wp, timeout: 5000 });
-    execSync(`git config user.email ${shq(email)}`, { cwd: wp, timeout: 5000 });
+    const readCfg = (key: string) => {
+      try {
+        return execFileSync('git', ['config', '--global', key], { encoding: 'utf-8', timeout: 5000, windowsHide: true }).trim();
+      } catch {
+        return '';
+      }
+    };
+    const email = readCfg('user.email') || 'rabbit@local';
+    const name = readCfg('user.name') || 'Rabbit Robot';
+    execFileSync('git', ['config', 'user.name', name], { cwd: wp, timeout: 5000, windowsHide: true });
+    execFileSync('git', ['config', 'user.email', email], { cwd: wp, timeout: 5000, windowsHide: true });
   }
 
   /** 回写 lastSyncAt/status/message 到 config（不触发 reloadConfig） */
@@ -417,7 +486,6 @@ export class GitSyncer {
         lastStatus: status,
         lastMessage: message.slice(0, 300),
       };
-      const { saveConfig } = require('./config.js');
       saveConfig(cfg);
     } catch (e: any) {
       logger.warn(`[sync] 回写状态失败: ${e?.message}`);
@@ -531,7 +599,7 @@ git clone <仓库 URL>
 - **手动**：控制台「配置 → 同步仓库」→ 点「立即同步」或「从 Git 拉取并恢复」。
 - **定时自动推送**：开启 autoPush + 填 pushIntervalMinutes，机器人后台定时推。
 - **SSH**（推荐）：本机 \`ssh-add ~/.ssh/id_ed25519\`，公钥加到平台。
-- **HTTPS + Token**：用 HTTPS 形式仓库 URL，同步配置里填 token。
+- **HTTPS + Token**：用 HTTPS 形式仓库 URL，在「同步仓库」里填账号（可选）和 Access Token。
 
 —— 本仓库由 Rabbit Robot 自动维护，请勿手工删改核心文件。
 `;
@@ -547,8 +615,7 @@ const REPO_GITIGNORE = `# 运行时临时文件
 .env
 `;
 
-/** 简单 shell 参数安全转义 */
-function shq(s: string): string {
-  if (!s) return '';
-  return `'${s.replace(/'/g, `'\\''`)}'`;
+/** 隐藏 URL 里的账号/密码，避免写进日志 */
+function maskUrl(u: string): string {
+  return u.replace(/^([a-z]+:\/\/)[^@\/]+@/i, '$1***@');
 }

@@ -134,6 +134,10 @@ export const schema = z.object({
     remote: z.string().default(''),
     /** 推送分支 */
     branch: z.string().default('main'),
+    /** HTTPS 模式的账号（可选，留空默认 oauth2） */
+    username: z.string().default(''),
+    /** HTTPS 模式的 Access Token / 密码（私有仓库必填） */
+    token: z.string().default(''),
     /** 定时自动推送开关 */
     autoPush: z.boolean().default(false),
     /** 自动推送间隔（分钟） */
@@ -143,7 +147,7 @@ export const schema = z.object({
     /** 上次同步结果 */
     lastStatus: z.enum(['ok', 'fail', 'idle']).default('idle'),
     lastMessage: z.string().default(''),
-  }).default({ enabled: false, remote: '', branch: 'main', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' }),
+  }).default({ enabled: false, remote: '', branch: 'main', username: '', token: '', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' }),
 });
 
 // ============ 向后兼容：旧配置只有 llm 的，自动转成 providers ============

@@ -116,6 +116,10 @@ export interface SyncConfig {
   enabled: boolean;
   remote: string;
   branch: string;
+  /** HTTPS 模式的账号（可选，默认 oauth2） */
+  username: string;
+  /** HTTPS 模式的 Access Token */
+  token: string;
   autoPush: boolean;
   pushIntervalMinutes: number;
   lastSyncAt: number;

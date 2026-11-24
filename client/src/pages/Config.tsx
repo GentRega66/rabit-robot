@@ -113,7 +113,7 @@ const emptyConfig: BotConfig = {
   dsh: { endpoint: '', secret: '' },
   plugins: { dir: './plugins', enable: ['echo', 'help'] },
   dshPlugins: { enabled: false, dir: './dsh-plugins', packages: [] },
-  sync: { enabled: false, remote: '', branch: 'main', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' },
+  sync: { enabled: false, remote: '', branch: 'main', username: '', token: '', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' },
 };
 
 type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'sync' | 'advanced';
@@ -404,7 +404,7 @@ export default function Config() {
       const res = await api<{ ok: boolean; logs: string[]; commit?: string; elapsed: number; error?: string }>('/api/sync/push', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch }),
+        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch, username: cfg.sync.username, token: cfg.sync.token }),
       });
       setSyncLogs(res.logs ?? []);
       if (res.ok) {
@@ -435,7 +435,7 @@ export default function Config() {
       const res = await api<{ ok: boolean; logs: string[]; elapsed: number; error?: string; restored?: any }>('/api/sync/pull', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch }),
+        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch, username: cfg.sync.username, token: cfg.sync.token }),
       });
       setSyncLogs(res.logs ?? []);
       if (res.ok) {
@@ -1425,8 +1425,8 @@ function SyncTab({
       <Card title="Git 同步" icon="globe">
         <p className="text-sm text-ink-800/60 mb-5 leading-relaxed">
           把<b>人格、知识库、记忆、群聊印象</b>推到你自己的私有 Git 仓库，换机器部署时一键拉回。
-          <br />• <b>SSH（推荐）</b>：本机运行 <code className="bg-white/70 px-1 rounded">ssh-add ~/.ssh/id_ed25519</code>，公钥加到 Gitee/GitHub 的 SSH Keys。
-          <br />• <b>HTTPS + Token</b>：用 HTTPS 仓库 URL，同步时内联 Access Token。
+          <br />• <b>SSH</b>：用 <code className="bg-white/70 px-1 rounded">git@gitee.com:用户名/仓库.git</code>，本机运行 <code className="bg-white/70 px-1 rounded">ssh-add ~/.ssh/id_ed25519</code>，公钥加到平台。
+          <br />• <b>HTTPS</b>：用 <code className="bg-white/70 px-1 rounded">https://gitee.com/用户名/仓库.git</code>，在下面填账号和 Access Token 即可（账号可留空）。
         </p>
 
         <div className="grid md:grid-cols-2 gap-4">
@@ -1447,6 +1447,41 @@ function SyncTab({
             />
           </Field>
         </div>
+
+        {/* HTTPS 凭证 */}
+        {/^https?:\/\//i.test(cfg.remote.trim()) ? (
+          <div className="mt-4 rounded-2xl p-3 border border-sakura-300/40 bg-cream-100/40">
+            <div className="text-sm font-medium text-ink-900 mb-3">HTTPS 凭证（私有仓库必填）</div>
+            <div className="grid md:grid-cols-2 gap-4">
+              <Field label="账号 / 用户名（可选）" hint="留空会自动依次尝试 oauth2 / token 作账号 / x-access-token">
+                <input
+                  className="input font-mono text-xs"
+                  value={cfg.username ?? ''}
+                  onChange={(e) => setSync('username', e.target.value)}
+                  placeholder="留空即可（多数平台支持）"
+                />
+              </Field>
+              <Field label="Access Token" hint="Gitee 私人令牌 / GitHub Personal Access Token（需 repo 权限）">
+                <input
+                  type="password"
+                  className="input font-mono text-xs"
+                  value={cfg.token ?? ''}
+                  onChange={(e) => setSync('token', e.target.value)}
+                  placeholder="粘贴 token"
+                />
+              </Field>
+            </div>
+            <p className="text-[11px] text-ink-800/50 mt-2 leading-relaxed">
+              Token 保存在本地配置文件里，仅用于同步；拉了角色权限的 Token 建议只勾选仓库读写权限。同步日志中的账号和 Token 会自动打码。
+            </p>
+          </div>
+        ) : (
+          cfg.remote.trim() && (
+            <p className="mt-4 text-[11px] text-ink-800/50">
+              SSH 地址将使用本机 <code className="bg-white/70 px-1 rounded">~/.ssh</code> 私钥，请确认公钥已添加到代码平台。
+            </p>
+          )
+        )}
 
         {/* 自动推送 */}
         <div className="mt-5 rounded-2xl p-3 border border-sakura-300/40 bg-cream-100/40">

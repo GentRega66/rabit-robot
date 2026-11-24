@@ -64,6 +64,7 @@ app.post('/api/config', async (req, res) => {
     });
     if (incoming.qq.appSecret?.includes('●')) incoming.qq.appSecret = config.qq.appSecret;
     if (incoming.dsh.secret?.includes('●')) incoming.dsh.secret = config.dsh.secret;
+    if (incoming.sync?.token?.includes('●')) incoming.sync.token = config.sync?.token ?? '';
 
     config = incoming;
     saveConfig(config);
@@ -552,6 +553,7 @@ app.post('/api/sync/push', async (req, res) => {
     const result = await syncer.push({
       remote: body.remote,
       branch: body.branch,
+      username: body.username,
       token: body.token,
       includeConfig: !!body.includeConfig,
       message: body.message,
@@ -574,6 +576,7 @@ app.post('/api/sync/pull', async (req, res) => {
     const result = await syncer.pull({
       remote: body.remote,
       branch: body.branch,
+      username: body.username,
       token: body.token,
     });
     // pull 写回了 data/groups.json，需要让内存里的 groupStore 重新读盘
