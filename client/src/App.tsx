@@ -66,7 +66,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen relative overflow-hidden">
+    <div className="h-screen relative overflow-hidden flex flex-col">
       {/* 背景装饰 */}
       <div className="pointer-events-none absolute inset-0 -z-10">
         <div className="absolute -top-24 -left-10 w-72 h-72 rounded-full bg-sakura-300/40 blur-3xl floaty" />
@@ -74,9 +74,9 @@ export default function App() {
         <div className="absolute bottom-0 left-1/3 w-96 h-96 rounded-full bg-cream-200/70 blur-3xl floaty" style={{ animationDelay: '3s' }} />
       </div>
 
-      <div className="max-w-6xl mx-auto px-6 py-8">
+      <div className="max-w-6xl w-full mx-auto px-6 py-5 flex-1 flex flex-col min-h-0">
         {/* 顶栏 */}
-        <header className="flex items-center justify-between mb-8">
+        <header className="flex items-center justify-between mb-4 shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl overflow-hidden shadow-soft ring-2 ring-white/70">
               <img
@@ -117,7 +117,7 @@ export default function App() {
         </header>
 
         {/* 导航 */}
-        <nav className="glass rounded-3xl p-2 mb-8 flex gap-2">
+        <nav className="glass rounded-3xl p-2 mb-4 flex gap-2 shrink-0">
           {navItems.map((n) => (
             <NavLink
               key={n.to}
@@ -137,8 +137,8 @@ export default function App() {
           ))}
         </nav>
 
-        {/* 内容 */}
-        <main className="glass rounded-3xl p-6 min-h-[480px]">
+        {/* 内容：固定区域内滚动，不撑高整页 */}
+        <main className="glass rounded-3xl p-6 flex-1 min-h-0 overflow-y-auto">
           <Routes>
             <Route path="/" element={<Dashboard ws={wsRef.current} />} />
             <Route path="/groups" element={<Groups />} />
@@ -150,7 +150,7 @@ export default function App() {
           </Routes>
         </main>
 
-        <footer className="mt-6 text-center text-xs text-ink-800/50">
+        <footer className="mt-3 text-center text-xs text-ink-800/50 shrink-0">
           Made with 🐰 · Rabbit Robot · © {new Date().getFullYear()}
         </footer>
       </div>

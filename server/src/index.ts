@@ -351,23 +351,15 @@ app.get('/api/mem0', async (req, res) => {
   // 兼容前端的 user_id/agent_id 与后端的 userId/agentId
   const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
   const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
-  if (userId || agentId) {
-    return res.json(await engine.mem0.list({ userId, agentId }));
-  }
 
-  // 不过滤时：mem0 的 getAll 空 filters 会返回 0 条，改为按已知 scope 聚合
-  const merged = new Map<string, any>();
-  for (const g of engine.groupStore.list()) {
-    for (const m of await engine.mem0.list({ agentId: g.guildId })) merged.set(m.id, m);
-    const uids = new Set([...Object.keys(g.nicknames ?? {}), ...Object.keys(g.addresses ?? {})]);
-    for (const uid of uids) {
-      for (const m of await engine.mem0.list({ userId: uid })) merged.set(m.id, m);
-    }
-  }
-  const list = [...merged.values()].sort(
-    (a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime(),
-  );
-  res.json(list);
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
+
+  // mem0 的 getAll 空 filters 会返回 0 条，无范围时改为从库中读全部 scope 再聚合
+  const all = userId || agentId ? await engine.mem0.list({ userId, agentId }) : await engine.mem0.listAll();
+  const total = all.length;
+  const start = (page - 1) * pageSize;
+  res.json({ items: all.slice(start, start + pageSize), total, page, pageSize });
 });
 
 app.delete('/api/mem0', async (req, res) => {

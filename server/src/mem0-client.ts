@@ -160,7 +160,7 @@ export class Mem0Client {
       if (scope.userId) filters.user_id = scope.userId;
       if (scope.agentId) filters.agent_id = scope.agentId;
       // 直接列举，不做向量检索（空 query 会让检索返回 0 条）
-      const opts: any = { topK: 300 };
+      const opts: any = { topK: 2000 };
       if (Object.keys(filters).length) opts.filters = filters;
       const r = await (m as any).getAll(opts);
       return (r?.results ?? []).map((x: any) => ({
@@ -175,6 +175,43 @@ export class Mem0Client {
       logger.warn('[mem0] list failed', e.message ?? e);
       return [];
     }
+  }
+
+  /** 全量列举：mem0 的 getAll 必须带过滤条件，这里先从库里读出所有 scope 再逐个查 */
+  async listAll(limit = 2000): Promise<Mem0Memory[]> {
+    const p = getActiveProvider(this.config);
+    if (!p?.apiKey) return [];
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return [];
+
+    const scopes: { userId?: string; agentId?: string }[] = [];
+    try {
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(dbPath, { readonly: true });
+      const rows = db
+        .prepare(
+          `SELECT DISTINCT json_extract(payload, '$.agent_id') AS agentId,
+                  json_extract(payload, '$.user_id') AS userId
+             FROM vectors`,
+        )
+        .all() as { agentId: string | null; userId: string | null }[];
+      db.close();
+      for (const r of rows) {
+        if (r.agentId) scopes.push({ agentId: r.agentId });
+        else if (r.userId) scopes.push({ userId: r.userId });
+      }
+    } catch (e: any) {
+      logger.warn('[mem0] listAll 读取 scope 失败', e.message ?? e);
+      return [];
+    }
+
+    const merged = new Map<string, Mem0Memory>();
+    for (const s of scopes) {
+      for (const m of await this.list(s)) merged.set(m.id, m);
+    }
+    return [...merged.values()]
+      .sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime())
+      .slice(0, limit);
   }
 
   /** 清空某个 scope 的全部记忆 */
