@@ -41,6 +41,7 @@ export interface SyncResult {
     mem0Files?: number;
     mood: boolean;
     stats: boolean;
+    reminders?: number;
   };
 }
 
@@ -152,6 +153,8 @@ export class GitSyncer {
       log('✓ mem0/');
       this.exportMood(wp);
       log('✓ mood.json / stats.json');
+      this.exportReminders(wp);
+      log('✓ reminders.json');
       if (ctx.includeConfig) { this.exportConfig(wp); log('✓ config.safe.json'); }
       this.writeGitignore(wp);
       this.writeReadme(wp);
@@ -305,6 +308,15 @@ export class GitSyncer {
         }
       }
 
+      const remindersSrc = path.join(wp, 'reminders.json');
+      if (fs.existsSync(remindersSrc)) {
+        const data = JSON.parse(fs.readFileSync(remindersSrc, 'utf-8'));
+        const list = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
+        fs.writeFileSync(path.resolve(DATA_DIR, 'reminders.json'), JSON.stringify(list, null, 2), 'utf-8');
+        restored.reminders = list.length;
+        log(`✓ reminders.json 已恢复（${list.length} 条定时提醒）`);
+      }
+
       result.ok = true;
       result.elapsed = Date.now() - t0;
       log(`✅ 拉取完成（${result.elapsed}ms）`);
@@ -450,6 +462,12 @@ export class GitSyncer {
     }
   }
 
+  private exportReminders(wp: string) {
+    const e = this.getEngine() as any;
+    const items = e.reminders?.list ? e.reminders.list() : [];
+    fs.writeFileSync(path.join(wp, 'reminders.json'), JSON.stringify(items, null, 2), 'utf-8');
+  }
+
   private exportConfig(wp: string) {
     const cfg = this.getConfig();
     fs.writeFileSync(path.join(wp, 'config.safe.json'), JSON.stringify({
@@ -493,6 +511,7 @@ knowledge/aliases.json # 黑话/绰号别名
 groups.json           # 群聊印象、黑话、成员昵称
 mem0/                 # Mem0 记忆数据库（SQLite）
 mood.json / stats.json # 情绪 + 运营统计
+reminders.json        # 定时提醒任务
 \`\`\`
 
 ## 恢复到新机器
@@ -503,7 +522,7 @@ git clone <仓库 URL>
 #   persona.json → 写入 config.local.yaml 的 persona 字段
 #   knowledge/docs.json + aliases.json → 调「重启」会从 SQLite 重建
 #   groups.json → 取出 groups 数组转成 { guildId: profile } 扁平结构再写入 data/groups.json
-#   mem0/ / mood.json / stats.json → 原样拷到 data/
+#   mem0/ / mood.json / stats.json / reminders.json → 原样拷到 data/
 # 然后点控制台的「重启」
 \`\`\`
 

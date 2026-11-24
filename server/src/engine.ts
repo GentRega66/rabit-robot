@@ -3,7 +3,10 @@ import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, Transcr
 import { sessionKeyOf } from './types.js';
 import { QQAdapter } from './qq-adapter.js';
 import { PluginManager } from './plugin-manager.js';
-import { DSHAdapter, LocalLLMAdapter } from './adapters.js';
+import { DSHAdapter, LocalLLMAdapter, sanitizeReply } from './adapters.js';
+import { chat } from './llm-provider.js';
+import { ReminderService } from './reminders.js';
+import type { Reminder } from './reminders.js';
 import { GroupStore } from './group-store.js';
 import { GroupDigest } from './group-digest.js';
 import { Mem0Client } from './mem0-client.js';
@@ -38,6 +41,8 @@ export class NewBotEngine {
   public mem0!: Mem0Client;
   /** 知识库（文档检索，与情节记忆分开） */
   public knowledge!: KnowledgeBase;
+  /** 定时提醒 / 定时任务 */
+  public reminders = new ReminderService();
   public mood!: MoodStore;
   private proactive!: ProactiveChatter;
   /** 群资料自动整理（印象 / 黑话） */
@@ -120,6 +125,12 @@ export class NewBotEngine {
     );
     await this.qq.start();
 
+    // 5.5 定时提醒调度（到点用大模型生成文案并主动发送）
+    this.reminders.start({
+      send: (target, content) => this.sendReply({ channelId: target, content }),
+      generate: (r) => this.composeReminderText(r),
+    });
+
     // 6. 主动搭话
     this.proactive = new ProactiveChatter(() => this.config, {
       send: (target, content) => this.sendReply({ channelId: target, content }),
@@ -158,6 +169,7 @@ export class NewBotEngine {
   async stop() {
     // 退出前把没整理的记忆写掉，避免重启丢最后几句
     await this.flushAllMemory();
+    this.reminders?.stop();
     this.proactive?.stop();
     this.inner?.stop();
     await this.plugins.destroyAll();
@@ -306,7 +318,7 @@ export class NewBotEngine {
     if (!replyReason) replyReason = 'atBot';
 
     logger.info(`[engine] 接话 (${replyReason}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
-    const reply = await this.adapter.handle(msg, this.ctx, recent);
+    const reply = await this.adapter.handle(msg, this.buildMsgContext(msg, key), recent);
     if (reply) {
       await this.sendReply(reply);
       this.stats.incReply();
@@ -417,6 +429,55 @@ export class NewBotEngine {
     const jobs = [...this.memBatch.keys()].map((k) => this.flushMemory(k));
     // 退出时别被记忆整理卡住太久
     await Promise.race([Promise.all(jobs), new Promise((r) => setTimeout(r, 3000))]);
+  }
+
+  /** 每条消息的上下文：在基础 ctx 上挂当前会话的定时提醒工具 */
+  private buildMsgContext(msg: ChatMessage, key: string): BotContext {
+    const target = msg.groupOpenid || msg.channelId;
+    if (!key || !target) return this.ctx;
+    const name = this.groupStore.get(key)?.name || (msg.groupOpenid ? 'QQ 群' : '频道');
+    return {
+      ...this.ctx,
+      builtinTools: this.reminders.buildTools({
+        key,
+        target,
+        name,
+        userId: msg.userId,
+        userName: msg.username,
+      }),
+    };
+  }
+
+  /** 到点提醒的文案：用当前人格生成，失败退回朴素文案 */
+  private async composeReminderText(r: Reminder): Promise<string> {
+    const fallback = `⏰ ${r.userName}，${r.content} 的时间到啦。`;
+    const provider = getActiveProvider(this.config);
+    const modelId = this.config.activeLLM.modelId || provider?.models[0]?.id;
+    if (!provider?.apiKey || !modelId) return fallback;
+
+    const persona = this.config.persona;
+    const system = `${compilePersona(persona)}
+
+# 定时提醒
+现在是 ${r.time}，你要提醒「${r.userName}」一件事：${r.content}。
+只输出一到两句要发到群里的提醒，直接叫他的名字，语气符合你的人设。
+不要解释，不要用引号、Markdown 或表情包占位符。`;
+
+    try {
+      const raw = await chat(provider, {
+        model: modelId,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: `提醒他：${r.content}` },
+        ],
+        max_tokens: 80,
+        temperature: 0.8,
+      });
+      return sanitizeReply(raw) || fallback;
+    } catch (e: any) {
+      logger.warn(`[reminders] 生成提醒文案失败，用兜底文案：${e?.message ?? e}`);
+      return fallback;
+    }
   }
 
   private async sendReply(reply: BotReply): Promise<boolean> {

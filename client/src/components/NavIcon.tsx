@@ -5,7 +5,7 @@ export type IconName =
   | 'gauge' | 'key' | 'cpu' | 'eye' | 'eyeOff' | 'persona' | 'mode' | 'globe'
   | 'sliders' | 'refresh' | 'trash' | 'save' | 'search' | 'list' | 'plug'
   | 'plus' | 'pencil' | 'mute' | 'archive' | 'users' | 'sparkles' | 'robot'
-  | 'heart' | 'bubble' | 'db' | 'bulb' | 'doc' | 'warning';
+  | 'heart' | 'bubble' | 'db' | 'bulb' | 'doc' | 'warning' | 'clock';
 
 /** 樱花粉点缀色，深浅两种底色上都能看清 */
 const ACCENT = '#FF6F9C';
@@ -297,6 +297,15 @@ const paths: Record<IconName, ReactElement> = {
       <path d="M12 3.9 20.8 19H3.2L12 3.9Z" />
       <path d="M12 9.2v4.4" />
       <circle cx="12" cy="16.4" r=".95" fill={ACCENT} stroke="none" />
+    </>
+  ),
+  // 闹钟：表盘 + 指针 + 顶部按钮
+  clock: (
+    <>
+      <circle cx="12" cy="13" r="7.2" />
+      <path d="M12 9.2V13l2.6 1.7" />
+      <path d="M5.6 4.2 3.4 6.4M18.4 4.2l2.2 2.2" opacity=".7" />
+      <circle cx="12" cy="13" r="1" fill={ACCENT} stroke="none" />
     </>
   ),
 };

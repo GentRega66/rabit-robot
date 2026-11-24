@@ -107,6 +107,12 @@ export interface BotContext {
     toolInfos: Array<{ name: string; description?: string; parameters?: any }>;
     call(name: string, args: any): Promise<unknown>;
   };
+  /** 内置工具（定时提醒等），按消息动态注入 */
+  builtinTools?: {
+    toolInfos: Array<{ name: string; description?: string; parameters?: any }>;
+    has(name: string): boolean;
+    call(name: string, args: any): Promise<unknown>;
+  };
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'debug';

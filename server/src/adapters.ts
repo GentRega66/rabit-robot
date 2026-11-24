@@ -151,17 +151,19 @@ ${lines}`;
       }
     }
 
-    // ===== 4.6 DSH 工具 =====
+    // ===== 4.6 工具（DSH 插件 + 内置定时提醒等） =====
     const dshTools = ctx.dshTools?.toolInfos ?? [];
-    if (dshTools.length) {
+    const builtinTools = ctx.builtinTools?.toolInfos ?? [];
+    const tools = [...dshTools, ...builtinTools];
+    if (tools.length) {
       systemPrompt += `\n\n# 可用工具
-你可以调用这些工具来补充信息或完成操作：${dshTools.map((t) => t.name).join('、')}。
+你可以调用这些工具来补充信息或完成操作：${tools.map((t) => t.name).join('、')}。
 只在确实需要时调用，不要为了用工具而用；工具返回什么就基于什么回答，不要编造结果。`;
     }
 
     // ===== 5. 调 LLM =====
     try {
-      logger.info(`[adapter:local] → ${msg.username} @ ${llm.provider.id} / ${llm.modelId}${dshTools.length ? ` (tools=${dshTools.length})` : ''}`);
+      logger.info(`[adapter:local] → ${msg.username} @ ${llm.provider.id} / ${llm.modelId}${tools.length ? ` (tools=${tools.length})` : ''}`);
 
       // 图片直传（native）：原图跟着这一次请求一起发给主模型，比"先转述再读文字"准得多
       const nativeParts = await this.buildNativeImageParts(msg);
@@ -170,12 +172,16 @@ ${lines}`;
         : { role: 'user', content: userContent };
 
       const callLLM = (msgs: any[]) =>
-        dshTools.length
+        tools.length
           ? chatWithTools(
             llm.provider,
             { model: llm.modelId, messages: msgs, max_tokens: 400, temperature: 0.95 },
-            dshTools,
-            (name, args) => ctx.dshTools!.call(name, args),
+            tools,
+            (name, args) => {
+              if (ctx.builtinTools?.has(name)) return ctx.builtinTools.call(name, args);
+              if (ctx.dshTools) return ctx.dshTools.call(name, args);
+              throw new Error(`未知工具：${name}`);
+            },
           )
           : chat(llm.provider, { model: llm.modelId, messages: msgs, max_tokens: 120, temperature: 0.95 });
 

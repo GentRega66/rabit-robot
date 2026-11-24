@@ -489,6 +489,47 @@ app.post('/api/kb/aliases', (req, res) => {
   res.json({ ok: true, aliases: engine.knowledge.setAliases(map) });
 });
 
+// ---------- 定时提醒 ----------
+app.get('/api/reminders', (_req, res) => {
+  res.json(engine.reminders.list());
+});
+
+app.post('/api/reminders', (req, res) => {
+  try {
+    const b = req.body ?? {};
+    const item = engine.reminders.create({
+      content: b.content,
+      time: b.time,
+      repeat: b.repeat,
+      date: b.date,
+      target: String(b.target ?? '').trim(),
+      sessionKey: b.sessionKey,
+      sessionName: b.sessionName,
+      userId: b.userId,
+      userName: b.userName,
+    });
+    res.json({ ok: true, item });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete('/api/reminders/:id', (req, res) => {
+  const ok = engine.reminders.remove(req.params.id);
+  res.json({ ok });
+});
+
+app.post('/api/reminders/:id/toggle', (req, res) => {
+  const item = engine.reminders.setEnabled(req.params.id, !!req.body?.enabled);
+  if (!item) return res.status(404).json({ ok: false, error: '提醒不存在' });
+  res.json({ ok: true, item });
+});
+
+app.post('/api/reminders/:id/test', async (req, res) => {
+  const result = await engine.reminders.test(req.params.id);
+  res.json(result);
+});
+
 // ---------- 私有仓库同步 ----------
 app.get('/api/sync', (_req, res) => {
   res.json({
@@ -536,7 +577,10 @@ app.post('/api/sync/pull', async (req, res) => {
       token: body.token,
     });
     // pull 写回了 data/groups.json，需要让内存里的 groupStore 重新读盘
-    if (result.ok) engine.groupStore.reload();
+    if (result.ok) {
+      engine.groupStore.reload();
+      engine.reminders.reload();
+    }
     // pull 完恢复 engine.reloadConfig（读新的 config.local.yaml）
     try {
       await engine.reloadConfig(config);

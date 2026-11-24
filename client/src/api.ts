@@ -245,6 +245,28 @@ export interface KbHit {
   mode: 'vector' | 'keyword';
 }
 
+export type ReminderRepeat = 'once' | 'daily' | 'workdays' | 'weekends';
+
+export interface Reminder {
+  id: string;
+  sessionKey: string;
+  target: string;
+  sessionName: string;
+  userId: string;
+  userName: string;
+  content: string;
+  time: string;
+  repeat: ReminderRepeat;
+  date?: string;
+  nextRunAt: number;
+  createdAt: number;
+  lastSentAt?: number;
+  sentCount: number;
+  failCount: number;
+  enabled: boolean;
+  blocked?: boolean;
+}
+
 export interface LogEntry {
   id: string;
   level: 'info' | 'warn' | 'error' | 'debug';
