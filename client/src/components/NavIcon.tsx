@@ -1,7 +1,7 @@
 import type { ReactElement, SVGProps } from 'react';
 
 export type IconName =
-  | 'home' | 'groups' | 'memories' | 'inner' | 'config' | 'plugins' | 'logs'
+  | 'home' | 'groups' | 'memories' | 'inner' | 'config' | 'plugins' | 'logs' | 'kb'
   | 'gauge' | 'key' | 'cpu' | 'eye' | 'eyeOff' | 'persona' | 'mode' | 'globe'
   | 'sliders' | 'refresh' | 'trash' | 'save' | 'search' | 'list' | 'plug'
   | 'plus' | 'pencil' | 'mute' | 'archive' | 'users' | 'sparkles' | 'robot'
@@ -71,6 +71,17 @@ const paths: Record<IconName, ReactElement> = {
       <path d="M14.2 3.7v3.3h3.2" opacity=".55" />
       <path d="M9.2 11.4h5.6M9.2 14.2h4.2" opacity=".7" />
       <path d="M16 17.4c1-.2 1.6-.9 1.5-1.8-.9 0-1.6.6-1.5 1.8Z" fill={ACCENT} stroke="none" />
+    </>
+  ),
+  // 知识库：三本叠放的书 + 星星
+  kb: (
+    <>
+      <rect x="3.6" y="4.2" width="16.8" height="4.6" rx="1.4" />
+      <rect x="4.8" y="10.2" width="14.4" height="4.4" rx="1.4" />
+      <path d="M7.6 16.2h8.8v3.8H7.6z" opacity=".55" />
+      <path d="M16.4 4.4v4.2" opacity=".45" />
+      <circle cx="6.6" cy="12.4" r=".8" fill={ACCENT} stroke="none" />
+      <path d="m18.9 18.2.4 1.05 1.05.4-1.05.4-.4 1.05-.4-1.05-1.05-.4 1.05-.4z" fill={ACCENT} stroke="none" opacity=".8" />
     </>
   ),
   // 仪表盘：半圆表盘 + 指针

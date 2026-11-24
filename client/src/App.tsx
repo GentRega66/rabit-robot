@@ -6,6 +6,7 @@ import Plugins from './pages/Plugins';
 import Logs from './pages/Logs';
 import Groups from './pages/Groups';
 import Memories from './pages/Memories';
+import Knowledge from './pages/Knowledge';
 import Inner from './pages/Inner';
 import { wsURL, api } from './api';
 import type { LogEntry } from './api';
@@ -15,6 +16,7 @@ const navItems = [
   { to: '/',           label: '仪表盘',    icon: 'home' },
   { to: '/groups',     label: '群聊管理',  icon: 'groups' },
   { to: '/memories',   label: '记忆管理',  icon: 'memories' },
+  { to: '/knowledge',  label: '知识库',    icon: 'kb' },
   { to: '/inner',      label: '内心',      icon: 'inner' },
   { to: '/config',     label: '配置',      icon: 'config' },
   { to: '/plugins',    label: '插件',      icon: 'plugins' },
@@ -146,6 +148,7 @@ export default function App() {
             <Route path="/" element={<Dashboard ws={wsRef.current} />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/memories" element={<Memories />} />
+            <Route path="/knowledge" element={<Knowledge />} />
             <Route path="/inner" element={<Inner />} />
             <Route path="/config" element={<Config />} />
             <Route path="/plugins" element={<Plugins />} />

@@ -11,6 +11,7 @@ import type { BotConfig, TranscriptLine } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
+import type { KnowledgeBase } from './knowledge.js';
 import type { GroupStore } from './group-store.js';
 
 const EVERY_MESSAGES = 30;
@@ -36,6 +37,7 @@ export class GroupDigest {
     private store: GroupStore,
     private getConfig: () => BotConfig,
     private getRecent: (key: string) => TranscriptLine[],
+    private knowledge?: KnowledgeBase,
   ) {}
 
   /** 每条群消息调用一次，累计到阈值就异步整理；不阻塞回复 */
@@ -86,7 +88,7 @@ export class GroupDigest {
         logger.warn(`[group-digest] 模型没有返回有效印象: ${raw.slice(0, 80)}`);
         return false;
       }
-      const jargon = sanitizeJargon(parsed?.jargon);
+      const jargon = await this.enrichJargon(sanitizeJargon(parsed?.jargon), p.topics ?? []);
       const at = Date.now();
 
       const archive = [
@@ -107,6 +109,28 @@ export class GroupDigest {
     } finally {
       this.busy.delete(key);
     }
+  }
+
+  /**
+   * 用知识库给黑话补全释义：自动整理只写「词 = 一句话」，
+   * 如果知识库里有对应设定，把原文摘要附在后面，避免模型自己瞎猜。
+   */
+  private async enrichJargon(
+    jargon: Record<string, string>,
+    tags: string[],
+  ): Promise<Record<string, string>> {
+    if (!this.knowledge?.enabled) return jargon;
+    const out: Record<string, string> = { ...jargon };
+    for (const [word, meaning] of Object.entries(jargon)) {
+      if (meaning.includes('知识库')) continue;
+      const hit = await this.knowledge.lookup(word, tags);
+      if (!hit) continue;
+      // 向量模式要求较高相似度；关键词降级模式命中即可（lookup 已过滤空命中）
+      if (hit.mode === 'vector' && hit.score < 0.72) continue;
+      const brief = hit.text.replace(/\s+/g, ' ').trim().slice(0, 60);
+      out[word] = `${meaning}（知识库：${brief}…）`;
+    }
+    return out;
   }
 }
 

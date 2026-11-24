@@ -12,7 +12,7 @@ import { ProactiveChatter } from './proactive.js';
 import { compilePersona } from './persona-compiler.js';
 import { shouldReplyLLM, replyGate } from './should-reply.js';
 import { describeImages } from './vision.js';
-import { getActiveProvider } from './config.js';
+import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
 import { BUILTIN_PLUGIN_DIR } from './paths.js';
 import { DshToolBridge } from './dsh-bridge.js';
 import { DiaryStore } from './diary.js';
@@ -20,6 +20,7 @@ import { EvolutionStore } from './evolution.js';
 import { CoreMemoryStore } from './core-memory.js';
 import { InnerLife } from './inner-life.js';
 import { StatsStore } from './stats.js';
+import { KnowledgeBase } from './knowledge.js';
 import { logger } from './logger.js';
 
 /**
@@ -35,6 +36,8 @@ export class NewBotEngine {
   /** 每日统计（@ 次数 / 回复条数） */
   public stats = new StatsStore();
   public mem0!: Mem0Client;
+  /** 知识库（文档检索，与情节记忆分开） */
+  public knowledge!: KnowledgeBase;
   public mood!: MoodStore;
   private proactive!: ProactiveChatter;
   /** 群资料自动整理（印象 / 黑话） */
@@ -55,13 +58,20 @@ export class NewBotEngine {
     timer?: NodeJS.Timeout;
   }>();
 
-  constructor(private config: BotConfig) {}
+  constructor(private config: BotConfig) {
+    // 构造时就准备好知识库，保证控制台在 engine.start() 完成前也能读写
+    this.knowledge = new KnowledgeBase(config);
+  }
 
   async start() {
     logger.info('🐰 Rabbit Robot 启动中…');
 
     // 1. 初始化 Mem0 / 情绪状态机 / 内心生活
     this.mem0 = new Mem0Client(this.config);
+    if (this.config.mem0.enabled && !getActiveEmbedderProvider(this.config)) {
+      logger.warn('[engine] 已启用记忆但未配置 Embedding 模型，Mem0 不会工作；请到「配置 → Embedding」设置');
+    }
+    this.knowledge.setConfig(this.config);
     this.mood = new MoodStore(this.config);
     this.diary = new DiaryStore();
     this.evolution = new EvolutionStore();
@@ -76,12 +86,13 @@ export class NewBotEngine {
       this.groupStore,
       () => this.config,
       (key) => this.transcripts.get(key) ?? [],
+      this.knowledge,
     );
 
-    // 2. 选择适配器（注入 groupStore + mem0 + mood + 内心）
+    // 2. 选择适配器（注入 groupStore + mem0 + mood + 内心 + 知识库）
     this.adapter = this.config.mode === 'dsh'
       ? new DSHAdapter(this.config, this.groupStore)
-      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner);
+      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge);
     logger.info(`[engine] run mode = ${this.config.mode}, adapter = ${this.adapter.name}`);
 
     // 3. 构造上下文
@@ -157,6 +168,7 @@ export class NewBotEngine {
   async reloadConfig(next: BotConfig) {
     this.config = next;
     this.mem0 = new Mem0Client(next);
+    this.knowledge.setConfig(next);
     this.mood.setConfig(next);
     this.inner?.setConfig(next);
     await this.plugins.destroyAll();
@@ -167,7 +179,7 @@ export class NewBotEngine {
 
     this.adapter = next.mode === 'dsh'
       ? new DSHAdapter(next, this.groupStore)
-      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner);
+      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge);
 
     this.proactive.stop();
     this.proactive.start();

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type BotConfig, type RunMode, type Persona, type LLMProvider, type ProviderProtocol, type DiscoveredModel } from '../api';
+import { api, type BotConfig, type RunMode, type Persona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
 
 const defaultPersona: Persona = {
@@ -66,6 +66,7 @@ const emptyConfig: BotConfig = {
   mode: 'local',
   providers: [defaultProvider],
   activeLLM: { providerId: 'deepseek', modelId: 'deepseek-chat' },
+  activeEmbedder: { providerId: '', modelId: '', dimension: 1536 },
   mem0: {
     enabled: false,
     topK: 5,
@@ -78,6 +79,7 @@ const emptyConfig: BotConfig = {
     probability: 0.08,
     keywords: [],
   },
+  knowledge: { enabled: true, topK: 3, maxChars: 500 },
   proactive: {
     enabled: true,
     checkIntervalMinutes: 10,
@@ -111,9 +113,10 @@ const emptyConfig: BotConfig = {
   dsh: { endpoint: '', secret: '' },
   plugins: { dir: './plugins', enable: ['echo', 'help'] },
   dshPlugins: { enabled: false, dir: './dsh-plugins', packages: [] },
+  sync: { enabled: false, remote: '', branch: 'main', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' },
 };
 
-type TabId = 'mode' | 'qq' | 'llm' | 'vision' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'advanced';
+type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'sync' | 'advanced';
 
 interface DshToolStatus {
   enabled: boolean;
@@ -129,6 +132,11 @@ const TABS: { id: TabId; label: string; icon: IconName; hint: (c: BotConfig) => 
     const p = c.providers.find((x) => x.id === c.activeLLM.providerId);
     return p ? `${p.name} · ${c.activeLLM.modelId || '未选'}` : '未配置';
   }},
+  { id: 'embedder', label: 'Embedding', icon: 'db', hint: (c) => {
+    const ae = c.activeEmbedder;
+    if (!ae?.providerId || !ae?.modelId) return '未配置 · 知识库降级关键词';
+    return `${ae.modelId} · ${ae.dimension} 维`;
+  }},
   { id: 'vision',   label: '识图',     icon: 'eye', hint: (c) => (c.vision.enabled ? (c.vision.mode === 'native' ? '图片直传' : (c.vision.modelId || '跟随主模型')) : '未启用') },
   { id: 'persona',  label: '人格',     icon: 'persona', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
   { id: 'mem0',     label: '记忆',     icon: 'memories', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
@@ -136,6 +144,7 @@ const TABS: { id: TabId; label: string; icon: IconName; hint: (c: BotConfig) => 
   { id: 'inner',    label: '内心',     icon: 'inner', hint: (c) => (c.inner.enabled ? `日记${c.inner.diary ? '开' : '关'} · 进化${c.inner.evolution ? '开' : '关'}` : '未启用') },
   { id: 'dsh',      label: 'DSH 转发', icon: 'globe', hint: (c) => (c.mode === 'dsh' ? (c.dsh.endpoint ? '已填写' : '未填写') : '—') },
   { id: 'plugins',  label: '插件',     icon: 'plugins', hint: (c) => `${c.plugins.enable.length} 个启用` },
+  { id: 'sync',     label: '同步仓库', icon: 'globe', hint: (c) => (c.sync?.remote ? `${c.sync.branch} · ${c.sync.remote.split(':').pop() ?? c.sync.remote}` : '未配置') },
   { id: 'advanced', label: '高级',     icon: 'sliders', hint: () => '监听端口等' },
 ];
 
@@ -146,6 +155,9 @@ export default function Config() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [testResult, setTestResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [syncLogs, setSyncLogs] = useState<string[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [pulling, setPulling] = useState(false);
   const dirtyOnce = useRef(false);
 
   // 加载
@@ -196,6 +208,8 @@ export default function Config() {
     setCfg((c) => ({ ...c, vision: { ...c.vision, [k]: v } }));
   const setInner = <K extends keyof BotConfig['inner']>(k: K, v: BotConfig['inner'][K]) =>
     setCfg((c) => ({ ...c, inner: { ...c.inner, [k]: v } }));
+  const setSync = <K extends keyof BotConfig['sync']>(k: K, v: BotConfig['sync'][K]) =>
+    setCfg((c) => ({ ...c, sync: { ...c.sync, [k]: v } }));
 
   /** 更新某个 provider 的某个字段 */
   const updateProvider = (id: string, patch: Partial<LLMProvider>) =>
@@ -213,11 +227,27 @@ export default function Config() {
         const next = providers[0];
         activeLLM = { providerId: next?.id ?? '', modelId: next?.models[0]?.id ?? '' };
       }
-      return { ...c, providers, activeLLM };
+      // Embedding 也指向这个 provider 时一并清空
+      const activeEmbedder = c.activeEmbedder?.providerId === id
+        ? { providerId: '', modelId: '', dimension: c.activeEmbedder?.dimension ?? 1536 }
+        : c.activeEmbedder;
+      return { ...c, providers, activeLLM, activeEmbedder };
     });
 
   const setActiveLLM = (providerId: string, modelId: string) =>
     setCfg((c) => ({ ...c, activeLLM: { providerId, modelId } }));
+
+  const setActiveEmbedder = (patch: Partial<ActiveEmbedder>) =>
+    setCfg((c) => ({
+      ...c,
+      activeEmbedder: { providerId: '', modelId: '', dimension: 1536, ...(c.activeEmbedder ?? {}), ...patch },
+    }));
+
+  /** Embedding 是否可用：provider 存在且填了 key、模型 ID 非空 */
+  const embedderReady =
+    !!cfg.activeEmbedder?.providerId &&
+    !!cfg.activeEmbedder?.modelId &&
+    !!cfg.providers.find((p) => p.id === cfg.activeEmbedder?.providerId)?.apiKey;
 
   // ---------- 校验 ----------
   const errors = useMemo(() => {
@@ -316,6 +346,32 @@ export default function Config() {
     }
   };
 
+  const testEmbedder = async () => {
+    const ae = cfg.activeEmbedder;
+    const p = cfg.providers.find((x) => x.id === ae?.providerId);
+    if (!p) { setMsg({ type: 'err', text: '请先在「模型设置」里添加 Provider' }); return; }
+    if (!ae?.modelId) { setMsg({ type: 'err', text: '请填写 Embedding 模型 ID' }); return; }
+    setTestResult((r) => ({ ...r, embedder: { ok: false, text: '测试中…' } }));
+    try {
+      const res = await api<{ ok: boolean; dimension?: number; message?: string }>('/api/embedders/test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: p, modelId: ae.modelId }),
+      });
+      if (res.ok && res.dimension) {
+        setActiveEmbedder({ dimension: res.dimension });
+        setTestResult((r) => ({
+          ...r,
+          embedder: { ok: true, text: `✓ 可用，向量维度 ${res.dimension}（已自动填入，记得保存）` },
+        }));
+      } else {
+        setTestResult((r) => ({ ...r, embedder: { ok: false, text: `✗ 失败：${res.message ?? '未知错误'}` } }));
+      }
+    } catch (e: any) {
+      setTestResult((r) => ({ ...r, embedder: { ok: false, text: '✗ 请求异常：' + e.message } }));
+    }
+  };
+
   const testDSH = async () => {
     setTestResult((r) => ({ ...r, dsh: { ok: false, text: '测试中…' } }));
     try {
@@ -332,6 +388,76 @@ export default function Config() {
       }));
     } catch (e: any) {
       setTestResult((r) => ({ ...r, dsh: { ok: false, text: '✗ 请求异常：' + e.message } }));
+    }
+  };
+
+  // ---------- Git 同步 ----------
+  const syncPush = async () => {
+    if (!cfg.sync.remote.trim()) {
+      setMsg({ type: 'err', text: '请先填写 Git 远端地址' });
+      return;
+    }
+    setSyncing(true);
+    setSyncLogs([]);
+    setMsg({ type: 'info', text: '正在推送数据到 Git…' });
+    try {
+      const res = await api<{ ok: boolean; logs: string[]; commit?: string; elapsed: number; error?: string }>('/api/sync/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch }),
+      });
+      setSyncLogs(res.logs ?? []);
+      if (res.ok) {
+        setMsg({ type: 'ok', text: `同步完成 ✓ ${res.elapsed}ms ${res.commit ? '(commit ' + res.commit + ')' : ''}` });
+        // 重新拉一下 config，让 lastSyncAt/status 刷新
+        const fresh = await api<BotConfig>('/api/config').catch(() => null);
+        if (fresh) { setCfg(fresh); setOrigin(fresh); }
+      } else {
+        setMsg({ type: 'err', text: '同步失败：' + (res.error ?? '未知错误') });
+      }
+    } catch (e: any) {
+      setMsg({ type: 'err', text: '请求异常：' + e.message });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const syncPull = async () => {
+    if (!cfg.sync.remote.trim()) {
+      setMsg({ type: 'err', text: '请先填写 Git 远端地址' });
+      return;
+    }
+    if (!confirm('确定从 Git 拉取并覆盖本地数据？\n\n• 会覆盖 persona / knowledge / groups / mem0 / mood / stats\n• 拉完自动重启 engine\n• 建议先点一次「立即同步」把当前数据推上去做备份')) return;
+    setPulling(true);
+    setSyncLogs([]);
+    setMsg({ type: 'info', text: '正在从 Git 拉取并恢复…' });
+    try {
+      const res = await api<{ ok: boolean; logs: string[]; elapsed: number; error?: string; restored?: any }>('/api/sync/pull', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ remote: cfg.sync.remote, branch: cfg.sync.branch }),
+      });
+      setSyncLogs(res.logs ?? []);
+      if (res.ok) {
+        const r = res.restored ?? {};
+        const parts = [
+          r.persona ? 'persona' : null,
+          r.knowledgeDocs ? `知识库 ${r.knowledgeDocs} 篇` : null,
+          r.groups ? `群 ${r.groups} 个` : null,
+          r.mem0Files ? `mem0 ${r.mem0Files} 文件` : null,
+          r.mood ? 'mood' : null,
+          r.stats ? 'stats' : null,
+        ].filter(Boolean).join(' · ');
+        setMsg({ type: 'ok', text: `拉取完成 ✓ ${res.elapsed}ms${parts ? ' (' + parts + ')' : ''}` });
+        const fresh = await api<BotConfig>('/api/config').catch(() => null);
+        if (fresh) { setCfg(fresh); setOrigin(fresh); }
+      } else {
+        setMsg({ type: 'err', text: '拉取失败：' + (res.error ?? '未知错误') });
+      }
+    } catch (e: any) {
+      setMsg({ type: 'err', text: '请求异常：' + e.message });
+    } finally {
+      setPulling(false);
     }
   };
 
@@ -463,6 +589,15 @@ export default function Config() {
             onAutoSave={autoSaveSkipValidation}
           />
         )}
+        {active === 'embedder' && (
+          <EmbedderTab
+            cfg={cfg}
+            setActiveEmbedder={setActiveEmbedder}
+            ready={embedderReady}
+            test={testResult.embedder}
+            onTest={testEmbedder}
+          />
+        )}
         {active === 'vision' && <VisionTab cfg={cfg} setVision={setVision} />}
         {active === 'persona' && (
           <PersonaTab
@@ -470,13 +605,24 @@ export default function Config() {
             setPersona={(p) => set('persona', p)}
           />
         )}
-        {active === 'mem0' && <Mem0Tab cfg={cfg.mem0} setMem0={setMem0} />}
+        {active === 'mem0' && <Mem0Tab cfg={cfg.mem0} setMem0={setMem0} hasEmbedder={embedderReady} />}
         {active === 'interact' && (
           <InteractTab cfg={cfg} setMood={setMood} setReply={setReply} setProactive={setProactive} />
         )}
         {active === 'inner' && <InnerConfigTab cfg={cfg} setInner={setInner} />}
         {active === 'dsh' && <DSHTab cfg={cfg} setDSH={setDSH} err={errors} test={testResult.dsh} onTest={testDSH} />}
         {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} setDshPlugins={setDshPlugins} onAdd={addPlugin} />}
+        {active === 'sync' && (
+          <SyncTab
+            cfg={cfg.sync}
+            setSync={setSync}
+            onPush={syncPush}
+            onPull={syncPull}
+            syncing={syncing}
+            pulling={pulling}
+            logs={syncLogs}
+          />
+        )}
         {active === 'advanced' && <AdvancedTab cfg={cfg} setServer={setServer} err={errors} />}
       </section>
     </div>
@@ -906,6 +1052,122 @@ function protocolLabel(p: ProviderProtocol): string {
   }[p];
 }
 
+function EmbedderTab({
+  cfg, setActiveEmbedder, ready, test, onTest,
+}: {
+  cfg: BotConfig;
+  setActiveEmbedder: (patch: Partial<ActiveEmbedder>) => void;
+  ready: boolean;
+  test?: { ok: boolean; text: string };
+  onTest: () => void;
+}) {
+  const ae = cfg.activeEmbedder ?? { providerId: '', modelId: '', dimension: 1536 };
+  const provider = cfg.providers.find((p) => p.id === ae.providerId);
+  // Provider 发现的模型 + 当前已选值（防止历史配置的模型不在列表里时下拉框空白）
+  const modelOptions = (provider?.models ?? []).map((m) => ({
+    id: m.id,
+    label: m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id,
+  }));
+  if (ae.modelId && !modelOptions.some((m) => m.id === ae.modelId)) {
+    modelOptions.unshift({ id: ae.modelId, label: ae.modelId });
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card title="Embedding 模型（向量化）" icon="db">
+        <div className="flex items-center gap-2 mb-4">
+          <span className={`chip ${ready ? 'bg-sky2-300/60 text-sky2-600' : 'bg-sakura-300/60 text-sakura-500'}`}>
+            {ready ? `✓ 已配置 · ${ae.dimension} 维` : '未配置'}
+          </span>
+        </div>
+        <p className="text-sm text-ink-800/60 mb-5 leading-relaxed">
+          Embedding 模型负责把文字转成向量，供<b>知识库</b>和<b>Mem0 记忆</b>做语义检索。
+          <br />• <b>配置后</b>：知识库走向量检索，换个说法也能召回；Mem0 可以启用。
+          <br />• <b>不配置</b>：知识库自动降级为关键词检索（按字面 + 别名匹配，精度较低）；<b>Mem0 无法启用</b>。
+        </p>
+
+        {cfg.providers.length === 0 ? (
+          <div className="text-sm text-red-500 inline-flex items-center gap-1.5">
+            <Icon name="warning" /> 还没有任何 Provider，请先到「模型设置」里添加。
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-4">
+            <Field label="Provider" hint="复用「模型设置」里已配置的 API">
+              <select
+                className="select"
+                value={ae.providerId}
+                onChange={(e) => setActiveEmbedder({ providerId: e.target.value, modelId: '', dimension: 1536 })}
+              >
+                <option value="">— 未配置 —</option>
+                {cfg.providers.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Embedding 模型 ID" hint="从模型列表选择">
+              <select
+                className="select"
+                value={ae.modelId}
+                onChange={(e) => setActiveEmbedder({ modelId: e.target.value })}
+                disabled={!provider}
+              >
+                <option value="">— 请选择模型 —</option>
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+              {provider && modelOptions.length === 0 && (
+                <div className="text-[11px] text-ink-800/50 mt-1">
+                  这个 Provider 还没有模型列表，请到「模型设置」点「获取模型」。
+                </div>
+              )}
+            </Field>
+            <Field label="向量维度" hint="测试可自动识别">
+              <input
+                className="input"
+                type="number"
+                min={64}
+                max={8192}
+                value={ae.dimension}
+                onChange={(e) => setActiveEmbedder({ dimension: Math.max(64, Math.min(8192, Number(e.target.value) || 1536)) })}
+              />
+            </Field>
+          </div>
+        )}
+
+        <div className="mt-5 flex items-center gap-3 flex-wrap">
+          <button
+            className="btn-ghost inline-flex items-center gap-1.5"
+            onClick={onTest}
+            disabled={!provider || !ae.modelId}
+          >
+            <Icon name="plug" /> 测试模型并识别维度
+          </button>
+          <button
+            className="btn-ghost inline-flex items-center gap-1.5"
+            onClick={() => setActiveEmbedder({ providerId: '', modelId: '' })}
+            disabled={!ae.providerId && !ae.modelId}
+          >
+            <Icon name="trash" /> 清除配置
+          </button>
+          {test && (
+            <span className={`text-sm ${test.ok ? 'text-sky2-600' : 'text-red-500'}`}>{test.text}</span>
+          )}
+        </div>
+      </Card>
+
+      <Card title="说明" icon="bulb">
+        <p className="text-sm text-ink-800/70 leading-relaxed">
+          • 切换模型后维度可能不同，<b>向量维度必须和模型实际输出一致</b>，点「测试模型并识别维度」最稳。
+          <br />• 常见值：智谱 <code className="bg-white/60 px-1 rounded">embedding-3</code> → 2048；OpenAI <code className="bg-white/60 px-1 rounded">text-embedding-3-small</code> → 1536。
+          <br />• 修好 Embedding 后，知识库里早先入库的切片会在下次检索时自动补算向量，不需要重新录入。
+          <br />• Mem0 的历史向量是按当时维度存的，换维度后旧记忆可能召回异常，必要时清空重建。
+        </p>
+      </Card>
+    </div>
+  );
+}
+
 function DSHTab({
   cfg, setDSH, err, test, onTest,
 }: {
@@ -1141,6 +1403,162 @@ export default plugin;`}
   );
 }
 
+function SyncTab({
+  cfg, setSync, onPush, onPull, syncing, pulling, logs,
+}: {
+  cfg: BotConfig['sync'];
+  setSync: <K extends keyof BotConfig['sync']>(k: K, v: BotConfig['sync'][K]) => void;
+  onPush: () => void;
+  onPull: () => void;
+  syncing: boolean;
+  pulling: boolean;
+  logs: string[];
+}) {
+  const lastTime = cfg.lastSyncAt ? new Date(cfg.lastSyncAt).toLocaleString() : '从未';
+  const statusColor = cfg.lastStatus === 'ok' ? 'text-sky2-600' : cfg.lastStatus === 'fail' ? 'text-red-500' : 'text-ink-800/50';
+
+  const remoteExample = 'git@gitee.com:用户名/仓库.git 或 https://gitee.com/用户名/仓库.git';
+  const busy = syncing || pulling;
+
+  return (
+    <div className="space-y-6">
+      <Card title="Git 同步" icon="globe">
+        <p className="text-sm text-ink-800/60 mb-5 leading-relaxed">
+          把<b>人格、知识库、记忆、群聊印象</b>推到你自己的私有 Git 仓库，换机器部署时一键拉回。
+          <br />• <b>SSH（推荐）</b>：本机运行 <code className="bg-white/70 px-1 rounded">ssh-add ~/.ssh/id_ed25519</code>，公钥加到 Gitee/GitHub 的 SSH Keys。
+          <br />• <b>HTTPS + Token</b>：用 HTTPS 仓库 URL，同步时内联 Access Token。
+        </p>
+
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="Git 远端地址" hint={remoteExample}>
+            <input
+              className="input font-mono text-xs"
+              value={cfg.remote}
+              onChange={(e) => setSync('remote', e.target.value)}
+              placeholder={remoteExample}
+            />
+          </Field>
+          <Field label="分支" hint="默认 main">
+            <input
+              className="input"
+              value={cfg.branch}
+              onChange={(e) => setSync('branch', e.target.value.trim() || 'main')}
+              placeholder="main"
+            />
+          </Field>
+        </div>
+
+        {/* 自动推送 */}
+        <div className="mt-5 rounded-2xl p-3 border border-sakura-300/40 bg-cream-100/40">
+          <div className="flex items-center gap-2 mb-2">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-sm font-medium text-ink-900">
+              <input
+                type="checkbox"
+                checked={!!cfg.autoPush}
+                onChange={(e) => setSync('autoPush', e.target.checked)}
+                className="accent-sakura-500"
+              />
+              定时自动推送（机器人后台每隔一段时间自动把数据推到 Git）
+            </label>
+          </div>
+          {cfg.autoPush && (
+            <div className="flex items-center gap-3 text-xs flex-wrap">
+              <Field label="推送间隔（分钟，最小 1）" hint="保存后立即生效">
+                <input
+                  type="number"
+                  min={1}
+                  className="input !w-32"
+                  value={cfg.pushIntervalMinutes}
+                  onChange={(e) => {
+                    const n = Math.max(1, Number(e.target.value) || 60);
+                    setSync('pushIntervalMinutes', n);
+                  }}
+                />
+              </Field>
+              <span className="text-ink-800/50">
+                启动时也会在退出前自动 flush 一次。
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* 上次同步状态 */}
+        <div className="mt-5 text-xs rounded-2xl p-3 border border-sakura-300/40 bg-cream-100/40 space-y-1">
+          <div className={`inline-flex items-center gap-1 ${statusColor}`}>
+            <Icon name={cfg.lastStatus === 'ok' ? 'plug' : cfg.lastStatus === 'fail' ? 'warning' : 'bulb'} />
+            上次同步：{cfg.lastStatus === 'ok' ? '✓ 成功' : cfg.lastStatus === 'fail' ? '✗ 失败' : '— 未执行过'} · {lastTime}
+          </div>
+          {cfg.lastMessage && (
+            <div className={`text-[11px] ${cfg.lastStatus === 'ok' ? 'text-sky2-600' : 'text-red-500'}`}>
+              {cfg.lastMessage}
+            </div>
+          )}
+        </div>
+
+        {/* 操作按钮 */}
+        <div className="mt-5 flex items-center gap-3 flex-wrap">
+          <button
+            className="btn-primary inline-flex items-center gap-1.5"
+            onClick={onPush}
+            disabled={busy || !cfg.remote.trim()}
+          >
+            <Icon name={syncing ? 'refresh' : 'save'} />
+            {syncing ? '推送中…' : '立即推送（本地 → Git）'}
+          </button>
+          <button
+            className="btn-ghost inline-flex items-center gap-1.5 border border-sakura-400/40"
+            onClick={onPull}
+            disabled={busy || !cfg.remote.trim()}
+          >
+            <Icon name={pulling ? 'refresh' : 'archive'} />
+            {pulling ? '拉取中…' : '从 Git 拉取并恢复'}
+          </button>
+          {!cfg.remote.trim() && (
+            <span className="text-xs text-red-500 inline-flex items-center gap-1.5">
+              <Icon name="warning" /> 请先填写远端地址
+            </span>
+          )}
+          <span className="text-[11px] text-ink-800/50 ml-1">
+            改完记得按上面的「保存 &amp; 热重载」让配置生效（自动推送开关/间隔立即接管）。
+          </span>
+        </div>
+      </Card>
+
+      {/* 同步日志 */}
+      {(logs.length > 0 || busy) && (
+        <Card title="同步日志" icon="doc">
+          <pre className="text-[11px] bg-ink-900 text-cream-100 rounded-xl p-3 overflow-auto max-h-80 whitespace-pre-wrap font-mono leading-relaxed">
+{logs.join('\n') || '等待输出…'}
+          </pre>
+        </Card>
+      )}
+
+      <Card title="同步什么？" icon="bulb">
+        <div className="text-sm text-ink-800/70 leading-relaxed space-y-1.5">
+          <b className="text-ink-900">推送（本地 → Git）：</b>
+          <ul className="list-disc list-inside space-y-0.5 text-[13px]">
+            <li><code className="bg-white/70 px-1 rounded">persona.json</code> — 机器人人格设定</li>
+            <li><code className="bg-white/70 px-1 rounded">knowledge/docs.json</code> + <code className="bg-white/70 px-1 rounded">aliases.json</code> — 知识库全文 + 黑话别名</li>
+            <li><code className="bg-white/70 px-1 rounded">groups.json</code> — 群聊印象、黑话、成员昵称</li>
+            <li><code className="bg-white/70 px-1 rounded">mem0/</code> — Mem0 记忆 SQLite 数据库</li>
+            <li><code className="bg-white/70 px-1 rounded">mood.json</code>、<code className="bg-white/70 px-1 rounded">stats.json</code> — 情绪 / 运营统计</li>
+          </ul>
+          <b className="text-ink-900 block mt-3">拉取（Git → 本地，覆盖）：</b>
+          <div className="text-[13px] text-ink-800/70 bg-white/70 rounded-xl px-3 py-2 mt-1">
+            会把远端所有内容覆盖到本地磁盘（<code>config.local.yaml</code> 的 persona 字段、<code>data/knowledge.db</code>、<code>data/groups.json</code>、<code>data/mem0/</code>…）
+            拉完自动 reload engine，新数据即刻生效。建议拉前先手动推送一次做备份。
+          </div>
+          <b className="text-ink-900 block mt-3">不会写入（敏感）：</b>
+          <ul className="list-disc list-inside space-y-0.5 text-[13px]">
+            <li>API Key、AppSecret、DSH Secret</li>
+            <li>Provider 列表</li>
+          </ul>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 function AdvancedTab({
   cfg, setServer, err,
 }: {
@@ -1201,7 +1619,11 @@ function Field({
 
 /* ---------- 记忆 Mem0 ---------- */
 
-function Mem0Tab({ cfg, setMem0 }: { cfg: BotConfig['mem0']; setMem0: <K extends keyof BotConfig['mem0']>(k: K, v: BotConfig['mem0'][K]) => void }) {
+function Mem0Tab({ cfg, setMem0, hasEmbedder }: {
+  cfg: BotConfig['mem0'];
+  setMem0: <K extends keyof BotConfig['mem0']>(k: K, v: BotConfig['mem0'][K]) => void;
+  hasEmbedder: boolean;
+}) {
   const [ping, setPing] = useState<{ ok: boolean; message: string } | null>(null);
   const [pinging, setPinging] = useState(false);
 
@@ -1225,9 +1647,24 @@ function Mem0Tab({ cfg, setMem0 }: { cfg: BotConfig['mem0']; setMem0: <K extends
           <br />① 每次被 @ 时自动召回与当前用户/群相关的历史记忆，拼进 prompt
           <br />② 自动把 user+assistant 对话抽取成记忆存起来
           <br /><span className="text-ink-800/50">数据全部落在 <code className="bg-ink-100 rounded px-1">./data/mem0/</code> 下：vectors.db（向量）+ history.db（历史对话）。直接备份这个目录就能迁移。</span>
-          <br /><span className="text-ink-800/50">LLM 和 embedding 复用你在「本地模型」Tab 填的配置。无需 mem0.ai 账号。</span>
+          <br /><span className="text-ink-800/50">LLM 复用「模型设置」，<b>embedding 复用「Embedding」Tab</b>；未配置 Embedding 时无法启用。无需 mem0.ai 账号。</span>
         </p>
-        <Checkbox label="启用 Mem0 记忆" checked={cfg.enabled} onChange={(v) => setMem0('enabled', v)} />
+        {!hasEmbedder && (
+          <div className="mb-4 rounded-2xl border border-amber-300/60 bg-amber-50/80 px-4 py-3 text-sm text-amber-700">
+            <div className="inline-flex items-center gap-1.5 font-medium mb-1">
+              <Icon name="warning" /> 未配置 Embedding 模型，Mem0 无法启用
+            </div>
+            <div className="text-xs text-amber-700/80">
+              Mem0 用向量存储记忆，请先到左侧「Embedding」里选择 Provider 和模型。
+            </div>
+          </div>
+        )}
+        <Checkbox
+          label="启用 Mem0 记忆（需要 Embedding 模型）"
+          checked={cfg.enabled && hasEmbedder}
+          disabled={!hasEmbedder}
+          onChange={(v) => setMem0('enabled', v)}
+        />
 
         <div className="mt-4 flex gap-2">
           <button className="btn-ghost inline-flex items-center gap-1.5" onClick={testPing} disabled={pinging}>
@@ -1349,14 +1786,19 @@ function InteractTab({
               <option value="active">活跃</option>
             </select>
           </Field>
-          <Field label="接话概率（%）" hint="仅潜水模式生效；参考值 5-15">
-            <input
-              className="input" type="number" min={0} max={100} step={1}
-              disabled={r.mode === 'active'}
-              value={Math.round(r.probability * 100)}
-              onChange={(e) => setReply('probability', Math.max(0, Math.min(100, +e.target.value)) / 100)}
-            />
-          </Field>
+          {r.mode === 'diving' ? (
+            <Field label="接话概率（%）" hint="潜水模式生效；参考值 5-15">
+              <input
+                className="input" type="number" min={0} max={100} step={1}
+                value={Math.round(r.probability * 100)}
+                onChange={(e) => setReply('probability', Math.max(0, Math.min(100, +e.target.value)) / 100)}
+              />
+            </Field>
+          ) : (
+            <div className="rounded-2xl p-3 border border-sky2-300/50 bg-sky2-100/40 text-xs text-sky2-700 md:mt-6">
+              ℹ️ 「活跃」模式下每条群消息都会让模型判断要不要接话，概率不再适用。
+            </div>
+          )}
         </div>
 
         <div className="mt-4">
@@ -1609,33 +2051,41 @@ function VisionTab({
         </div>
 
         <div className="grid md:grid-cols-2 gap-4 mt-5">
-          <Field label="视觉 Provider" hint="仅「转述」模式使用；留空 = 跟随主模型">
-            <select
-              className="input"
-              value={v.providerId}
-              disabled={v.mode === 'native'}
-              onChange={(e) => setVision('providerId', e.target.value)}
-            >
-              <option value="">跟随主模型</option>
-              {cfg.providers.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          </Field>
+          {v.mode === 'caption' ? (
+            <>
+              <Field label="视觉 Provider" hint="留空 = 跟随主模型">
+                <select
+                  className="input"
+                  value={v.providerId}
+                  onChange={(e) => setVision('providerId', e.target.value)}
+                >
+                  <option value="">跟随主模型</option>
+                  {cfg.providers.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </Field>
 
-          <Field label="视觉模型 ID" hint="仅「转述」模式使用，如 qwen-vl-max / glm-4v-flash">
-            <input
-              className="input"
-              list="vision-models"
-              placeholder="留空 = 跟随主模型"
-              value={v.modelId}
-              disabled={v.mode === 'native'}
-              onChange={(e) => setVision('modelId', e.target.value)}
-            />
-            <datalist id="vision-models">
-              {modelOptions.map((m) => <option key={m.id} value={m.id} />)}
-            </datalist>
-          </Field>
+              <Field label="视觉模型 ID" hint="如 qwen-vl-max / glm-4v-flash">
+                <input
+                  className="input"
+                  list="vision-models"
+                  placeholder="留空 = 跟随主模型"
+                  value={v.modelId}
+                  onChange={(e) => setVision('modelId', e.target.value)}
+                />
+                <datalist id="vision-models">
+                  {modelOptions.map((m) => <option key={m.id} value={m.id} />)}
+                </datalist>
+              </Field>
+            </>
+          ) : (
+            <div className="md:col-span-2 text-xs rounded-2xl p-3 border border-sky2-300/50 bg-sky2-100/40 text-sky2-700">
+              ℹ️ 你当前选的是「图片直传」模式，图片会直接发给主模型处理，不需要单独配置视觉 Provider / 视觉模型。
+              <br />
+              如果想让主模型保持纯文本（deepseek 等），切到「先转述再发送」模式就能在上面配置了。
+            </div>
+          )}
 
           <Field label="每条消息最多识几张" hint="1-4，默认 1">
             <input
@@ -2010,10 +2460,16 @@ function TraitSlider({ label, hint, value, onChange }: {
   );
 }
 
-function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Checkbox({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
-    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-sakura-500 w-4 h-4" />
+    <label className={`inline-flex items-center gap-2 select-none ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="accent-sakura-500 w-4 h-4"
+      />
       <span className="text-sm text-ink-900">{label}</span>
     </label>
   );

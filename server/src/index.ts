@@ -13,6 +13,7 @@ import { logger } from './logger.js';
 import { compilePersona } from './persona-compiler.js';
 import { normalizePersona } from './persona.js';
 import { discoverModels, chat, embed } from './llm-provider.js';
+import { GitSyncer } from './sync.js';
 
 const app = express();
 app.use(cors());
@@ -24,6 +25,7 @@ logger.attach(wss);
 
 let config = loadConfig();
 let engine = new NewBotEngine(config);
+const syncer = new GitSyncer(() => engine, () => config);
 
 // ---------- Config（脱敏只用于日志，GET 返回完整值） ----------
 function maskKey(key: string): string {
@@ -164,9 +166,11 @@ app.post('/api/compile-persona', (req, res) => {
 
 app.post('/api/restart', async (_req, res) => {
   try {
+    syncer.stop();
     await engine.stop();
     engine = new NewBotEngine(config);
     await engine.start();
+    syncer.start();
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -208,6 +212,7 @@ app.post('/api/plugins/toggle', async (req, res) => {
     config.plugins.enable = [...set];
     saveConfig(config);
     await engine.reloadConfig(config);
+    syncer.start();
     res.json({ ok: true, enable: config.plugins.enable });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -374,6 +379,183 @@ app.delete('/api/mem0', async (req, res) => {
   res.json({ ok });
 });
 
+// ---------- Embedding 模型 ----------
+app.post('/api/embedders/test', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const p = body?.provider as LLMProvider;
+    const modelId: string = body?.modelId;
+    if (!p?.apiKey) throw new Error('API Key 不能为空');
+    if (!modelId) throw new Error('modelId 不能为空');
+    const vecs = await embed(p, modelId, ['embedding 测试']);
+    const dimension = vecs[0]?.length ?? 0;
+    if (!dimension) throw new Error('模型没有返回向量');
+    res.json({ ok: true, dimension });
+  } catch (err: any) {
+    res.json({ ok: false, message: err.message });
+  }
+});
+
+// ---------- 知识库 ----------
+app.get('/api/kb', (_req, res) => {
+  const embedder = engine.knowledge.embedderInfo();
+  res.json({
+    enabled: engine.knowledge.enabled,
+    mode: engine.knowledge.vectorEnabled ? 'vector' : 'keyword',
+    embedder,
+    tags: engine.knowledge.tags(),
+    aliases: engine.knowledge.aliases(),
+  });
+});
+
+app.get('/api/kb/docs', (req, res) => {
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
+  res.json(engine.knowledge.listDocs(page, pageSize));
+});
+
+app.get('/api/kb/docs/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: '文档 id 不合法' });
+  const doc = engine.knowledge.getDoc(id);
+  if (!doc) return res.status(404).json({ ok: false, error: '文档不存在' });
+  res.json(doc);
+});
+
+app.post('/api/kb/docs', async (req, res) => {
+  try {
+    const b = req.body ?? {};
+    const id = await engine.knowledge.addDoc({
+      title: String(b.title ?? ''),
+      content: String(b.content ?? ''),
+      tags: Array.isArray(b.tags) ? b.tags.map(String) : undefined,
+      source: b.source ? String(b.source) : '',
+    });
+    res.json({ ok: true, id });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.put('/api/kb/docs/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) throw new Error('文档 id 不合法');
+    const b = req.body ?? {};
+    await engine.knowledge.updateDoc(id, {
+      title: String(b.title ?? ''),
+      content: String(b.content ?? ''),
+      tags: Array.isArray(b.tags) ? b.tags.map(String) : undefined,
+      source: b.source ? String(b.source) : '',
+    });
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete('/api/kb/docs/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ ok: false, error: '文档 id 不合法' });
+  engine.knowledge.deleteDoc(id);
+  res.json({ ok: true });
+});
+
+app.post('/api/kb/search', async (req, res) => {
+  try {
+    const { query, tags } = req.body ?? {};
+    const tagList = Array.isArray(tags) ? tags.map(String) : undefined;
+    const results = await engine.knowledge.search(String(query ?? ''), {
+      tags: tagList,
+      strict: !!tagList?.length,
+      topK: req.body?.topK ? Number(req.body.topK) : undefined,
+    });
+    res.json({ ok: true, results });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/kb/tags', (_req, res) => {
+  res.json(engine.knowledge.tags());
+});
+
+app.get('/api/kb/aliases', (_req, res) => {
+  res.json(engine.knowledge.aliases());
+});
+
+app.post('/api/kb/aliases', (req, res) => {
+  const map = req.body?.aliases ?? req.body ?? {};
+  res.json({ ok: true, aliases: engine.knowledge.setAliases(map) });
+});
+
+// ---------- 私有仓库同步 ----------
+app.get('/api/sync', (_req, res) => {
+  res.json({
+    enabled: !!config.sync?.enabled,
+    remote: config.sync?.remote ?? '',
+    branch: config.sync?.branch ?? 'main',
+    lastSyncAt: config.sync?.lastSyncAt ?? 0,
+    lastStatus: config.sync?.lastStatus ?? 'idle',
+    lastMessage: config.sync?.lastMessage ?? '',
+  });
+});
+
+/**
+ * 手动触发一次 push
+ * body 可选覆盖：{ remote?, branch?, token?, includeConfig?, message? }
+ */
+app.post('/api/sync/push', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const result = await syncer.push({
+      remote: body.remote,
+      branch: body.branch,
+      token: body.token,
+      includeConfig: !!body.includeConfig,
+      message: body.message,
+    });
+    res.json({
+      ok: result.ok,
+      logs: result.logs,
+      commit: result.commit,
+      elapsed: result.elapsed,
+      error: result.error,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message, logs: [] });
+  }
+});
+
+app.post('/api/sync/pull', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const result = await syncer.pull({
+      remote: body.remote,
+      branch: body.branch,
+      token: body.token,
+    });
+    // pull 写回了 data/groups.json，需要让内存里的 groupStore 重新读盘
+    if (result.ok) engine.groupStore.reload();
+    // pull 完恢复 engine.reloadConfig（读新的 config.local.yaml）
+    try {
+      await engine.reloadConfig(config);
+    } catch (e: any) {
+      logger.warn(`[sync] pull 后 reloadConfig 失败: ${e?.message}`);
+    }
+    syncer.start();
+    res.json({
+      ok: result.ok,
+      logs: result.logs,
+      elapsed: result.elapsed,
+      error: result.error,
+      restored: result.restored,
+    });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message, logs: [] });
+  }
+});
+
 // ---------- 静态前端（打包 / 生产模式） ----------
 if (fs.existsSync(CLIENT_DIST)) {
   app.use(express.static(CLIENT_DIST));
@@ -398,6 +580,7 @@ server.listen(config.server.port, config.server.host, async () => {
 
   try {
     await engine.start();
+    syncer.start();
   } catch (err) {
     logger.error('[engine] 启动失败', err);
   }
@@ -420,6 +603,7 @@ app.post('/api/shutdown', (_req, res) => {
 });
 
 const shutdown = async () => {
+  syncer.stop();
   try { await engine.stop(); } catch { /* ignore */ }
   // 浏览器还挂着 WS，先强制断开，否则 server.close 永远等不到回调
   for (const client of wss.clients) {

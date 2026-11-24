@@ -78,7 +78,8 @@ export class Mem0Client {
 
   get enabled() {
     const p = getActiveProvider(this.config);
-    return !!p?.apiKey;
+    // Mem0 依赖 embedding 做向量存储，没配 embedder 就不能启用
+    return !!p?.apiKey && !!getActiveEmbedderProvider(this.config);
   }
 
   // ---------- API ----------

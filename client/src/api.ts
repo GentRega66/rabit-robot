@@ -27,6 +27,12 @@ export interface ActiveLLM {
   modelId: string;
 }
 
+export interface ActiveEmbedder {
+  providerId: string;
+  modelId: string;
+  dimension: number;
+}
+
 export interface PersonaExample { user: string; bot: string }
 
 export interface Persona {
@@ -62,6 +68,8 @@ export interface GroupProfile {
   name: string;
   impression: string;
   jargon: Record<string, string>;
+  /** 本群常聊的知识库标签 */
+  topics?: string[];
   nicknames: Record<string, string>;
   addresses?: Record<string, string>;
   auto?: {
@@ -102,6 +110,17 @@ export interface ProactiveConfig {
   awakeEnd: number;
   probability: number;
   maxPerDay: number;
+}
+
+export interface SyncConfig {
+  enabled: boolean;
+  remote: string;
+  branch: string;
+  autoPush: boolean;
+  pushIntervalMinutes: number;
+  lastSyncAt: number;
+  lastStatus: 'ok' | 'fail' | 'idle';
+  lastMessage: string;
 }
 
 export interface VisionConfig {
@@ -158,22 +177,31 @@ export interface CoreMemory {
   source?: 'chat' | 'subconscious' | 'manual';
 }
 
+export interface KnowledgeConfig {
+  enabled: boolean;
+  topK: number;
+  maxChars: number;
+}
+
 export interface BotConfig {
   server: { port: number; host: string };
   qq: { appId: string; appSecret: string; sandbox: boolean };
   mode: RunMode;
   providers: LLMProvider[];
   activeLLM: ActiveLLM;
+  activeEmbedder?: ActiveEmbedder;
   persona: Persona;
   mem0: Mem0Config;
   mood: MoodConfig;
   reply: ReplyConfig;
+  knowledge: KnowledgeConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
   inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
   dshPlugins: { enabled: boolean; dir: string; packages: string[] };
+  sync: SyncConfig;
 }
 
 export interface Mem0Memory {
@@ -184,6 +212,37 @@ export interface Mem0Memory {
   categories?: string[];
   score?: number;
   created_at?: string;
+}
+
+export interface KbDoc {
+  id: number;
+  title: string;
+  tags: string[];
+  source: string;
+  chunks: number;
+  chars: number;
+  updatedAt: number;
+  preview: string;
+}
+
+export interface KbDocDetail {
+  id: number;
+  title: string;
+  content: string;
+  tags: string[];
+  source: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface KbHit {
+  docId: number;
+  title: string;
+  tags: string[];
+  source: string;
+  text: string;
+  score: number;
+  mode: 'vector' | 'keyword';
 }
 
 export interface LogEntry {

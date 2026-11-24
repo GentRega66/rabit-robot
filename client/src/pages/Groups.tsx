@@ -9,6 +9,7 @@ export default function Groups() {
   const [digesting, setDigesting] = useState(false);
   const [renameDraft, setRenameDraft] = useState<{ guildId: string; name: string } | null>(null);
   const [jargonDraft, setJargonDraft] = useState<{ word: string; meaning: string } | null>(null);
+  const [topicDraft, setTopicDraft] = useState('');
   const [nickDraft, setNickDraft] = useState<{ uid: string; nick: string } | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -101,6 +102,20 @@ export default function Groups() {
     setSelected({ ...selected, jargon: rest });
   };
 
+  // 本群常聊话题（知识库标签）
+  const addTopic = () => {
+    if (!selected) return;
+    const t = topicDraft.trim();
+    if (!t) return;
+    const topics = selected.topics ?? [];
+    if (!topics.includes(t)) setSelected({ ...selected, topics: [...topics, t] });
+    setTopicDraft('');
+  };
+  const removeTopic = (t: string) => {
+    if (!selected) return;
+    setSelected({ ...selected, topics: (selected.topics ?? []).filter((x) => x !== t) });
+  };
+
   // 昵称编辑器
   const addNickname = () => {
     if (!selected) return;
@@ -145,23 +160,24 @@ export default function Groups() {
   };
 
   return (
-    <div className="flex gap-6 -mx-6 p-6">
+    <div className="flex gap-6 -mx-6 p-6 h-full min-h-0">
       {/* 群列表 */}
-      <aside className="w-64 shrink-0 sticky top-6 h-[calc(100vh-180px)] overflow-y-auto">
-        <div className="glass rounded-3xl p-3 h-full">
-          <div className="flex items-center justify-between mb-2 px-2">
+      <aside className="w-64 shrink-0 h-full min-h-0">
+        <div className="glass rounded-3xl p-3 h-full flex flex-col min-h-0">
+          <div className="flex items-center justify-between mb-2 px-2 shrink-0">
             <span className="text-sm font-bold text-ink-900 inline-flex items-center gap-1.5">
               <Icon name="bubble" />
               群聊列表
             </span>
             <button className="text-xs text-sky2-600 hover:text-sky2-500 inline-flex items-center" onClick={reload}><Icon name="refresh" /></button>
           </div>
-          {groups.length === 0 && (
-            <div className="text-xs text-ink-800/50 px-2 py-4 text-center">
-              暂无群配置<br />等机器人被某个群 <b>@</b> 一次，就会自动创建
-            </div>
-          )}
-          {groups.map((g) => {
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+            {groups.length === 0 && (
+              <div className="text-xs text-ink-800/50 px-2 py-4 text-center">
+                暂无群配置<br />等机器人被某个群 <b>@</b> 一次，就会自动创建
+              </div>
+            )}
+            {groups.map((g) => {
             const active = selected?.guildId === g.guildId;
             return (
               <div
@@ -191,11 +207,12 @@ export default function Groups() {
               </div>
             );
           })}
+          </div>
         </div>
       </aside>
 
       {/* 群详情 */}
-      <section className="flex-1 min-w-0 space-y-4">
+      <section className="flex-1 min-w-0 h-full min-h-0 overflow-y-auto space-y-4 pr-1">
         {notice && (
           <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600 flex items-center gap-2">
             <Icon name="sparkles" /> {notice}
@@ -258,6 +275,35 @@ export default function Groups() {
                 onChange={(e) => setImpression(e.target.value)}
                 placeholder="这个群的氛围是…"
               />
+            </div>
+
+            {/* 本群常聊话题（知识库标签） */}
+            <div className="glass rounded-2xl p-5">
+              <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="kb" /> 本群常聊话题</h3>
+              <p className="text-xs text-ink-800/60 mb-3">
+                填知识库里的<b>标签</b>（如「边狱公司」）。群消息命中这些话题时，会优先检索对应的知识库设定。
+              </p>
+              <div className="flex flex-wrap gap-2 mb-2">
+                {(selected.topics ?? []).length === 0 && (
+                  <span className="text-xs text-ink-800/50">还没有话题，下面输入后点「添加」</span>
+                )}
+                {(selected.topics ?? []).map((t) => (
+                  <span key={t} className="chip bg-sky2-300/40 text-sky2-600 inline-flex items-center gap-1">
+                    {t}
+                    <button className="text-sky2-600/70 hover:text-sakura-500" onClick={() => removeTopic(t)}>×</button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  className="input !py-1 !text-sm flex-1"
+                  value={topicDraft}
+                  onChange={(e) => setTopicDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTopic(); } }}
+                  placeholder="例如：边狱公司"
+                />
+                <button className="btn-ghost !py-1 !px-3 text-xs" disabled={!topicDraft.trim()} onClick={addTopic}>添加</button>
+              </div>
             </div>
 
             {/* 黑话词典 */}

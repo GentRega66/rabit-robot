@@ -157,6 +157,8 @@ export interface GroupProfile {
   name: string;
   impression: string;
   jargon: Record<string, string>;
+  /** 本群常聊的知识库标签（如「边狱公司」），检索时会优先命中这些话题 */
+  topics?: string[];
   /** userId -> 群里看到的昵称，仅用于认人（听别人提到谁时用） */
   nicknames: Record<string, string>;
   /** userId -> 对他的称呼，优先级高于昵称（比如"老爸"） */
@@ -304,6 +306,15 @@ export interface ReplyConfig {
   keywords: string[];
 }
 
+// ================== 知识库 ==================
+export interface KnowledgeConfig {
+  enabled: boolean;
+  /** 每次注入的最大片段数 */
+  topK: number;
+  /** 单个片段的最大字符数（也是切片长度） */
+  maxChars: number;
+}
+
 // ================== 全量配置 ==================
 export interface BotConfig {
   server: { port: number; host: string };
@@ -320,12 +331,24 @@ export interface BotConfig {
   mood: MoodConfig;
   /** 接话闸门：决定哪些群消息值得进入 LLM 判定 */
   reply: ReplyConfig;
+  /** 知识库：文档检索 + 话题标签 */
+  knowledge: KnowledgeConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
   inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
   dshPlugins: { enabled: boolean; dir: string; packages: string[] };
+  sync: {
+    enabled: boolean;
+    remote: string;
+    branch: string;
+    autoPush: boolean;
+    pushIntervalMinutes: number;
+    lastSyncAt: number;
+    lastStatus: 'ok' | 'fail' | 'idle';
+    lastMessage: string;
+  };
 }
 
 // ================== Mem0 返回结构（摘自官方 v3） ==================

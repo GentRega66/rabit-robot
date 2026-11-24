@@ -10,6 +10,7 @@ import { Mem0Client } from './mem0-client.js';
 import type { MoodStore } from './mood.js';
 import { describeImages, imageToDataUrl } from './vision.js';
 import type { InnerLife } from './inner-life.js';
+import type { KnowledgeBase } from './knowledge.js';
 
 /**
  * 本地 LLM 适配器：直接把消息发给当前激活的 Provider（多协议自适应）
@@ -25,6 +26,7 @@ export class LocalLLMAdapter implements ChatAdapter {
     private mem0?: Mem0Client,
     private mood?: MoodStore,
     private inner?: InnerLife,
+    private knowledge?: KnowledgeBase,
   ) {}
 
   private getActiveLLM(): { provider: LLMProvider; modelId: string } | null {
@@ -109,6 +111,17 @@ export class LocalLLMAdapter implements ChatAdapter {
       }
     }
     if (mem0Block) systemPrompt = `${systemPrompt}\n\n${mem0Block}`;
+
+    // ===== 3.5 知识库召回（按群话题 + 消息里的实体别名命中） =====
+    if (this.knowledge?.enabled) {
+      try {
+        const groupTopics = key ? this.groupStore?.get(key)?.topics ?? [] : [];
+        const kbBlock = await this.knowledge.compileContext(msg.content, groupTopics);
+        if (kbBlock) systemPrompt = `${systemPrompt}\n\n${kbBlock}`;
+      } catch (e) {
+        logger.warn('[adapter:local] 知识库召回失败（不影响主流程）', e);
+      }
+    }
 
     // ===== 4. 当前情绪状态 =====
     const moodBlock = this.mood?.compilePrompt(key, displayName, msg.userId) ?? '';

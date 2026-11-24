@@ -57,6 +57,11 @@ export const schema = z.object({
     probability: z.number().min(0).max(1).default(0.08),
     keywords: z.array(z.string()).default([]),
   }).default({ mode: 'diving', probability: 0.08, keywords: [] }),
+  knowledge: z.object({
+    enabled: z.boolean().default(true),
+    topK: z.number().min(1).max(10).default(3),
+    maxChars: z.number().min(150).max(1500).default(500),
+  }).default({ enabled: true, topK: 3, maxChars: 500 }),
   proactive: z.object({
     enabled: z.boolean().default(true),
     checkIntervalMinutes: z.number().min(1).max(120).default(10),
@@ -123,6 +128,22 @@ export const schema = z.object({
     packages: z.array(z.string()).default([]),
   }).default({ enabled: false, dir: './dsh-plugins', packages: [] }),
   log: z.object({ level: z.string().default('info'), filePath: z.string().default('./logs/rabbit-robot.log') }).default({ level: 'info', filePath: './logs/rabbit-robot.log' }),
+  sync: z.object({
+    enabled: z.boolean().default(false),
+    /** 远端地址，如 git@gitee.com:gentrega/imiss.git */
+    remote: z.string().default(''),
+    /** 推送分支 */
+    branch: z.string().default('main'),
+    /** 定时自动推送开关 */
+    autoPush: z.boolean().default(false),
+    /** 自动推送间隔（分钟） */
+    pushIntervalMinutes: z.number().int().min(1).default(60),
+    /** 上次同步时间戳（毫秒），只读，后端更新 */
+    lastSyncAt: z.number().default(0),
+    /** 上次同步结果 */
+    lastStatus: z.enum(['ok', 'fail', 'idle']).default('idle'),
+    lastMessage: z.string().default(''),
+  }).default({ enabled: false, remote: '', branch: 'main', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' }),
 });
 
 // ============ 向后兼容：旧配置只有 llm 的，自动转成 providers ============
@@ -220,19 +241,13 @@ export function getActiveProvider(cfg: BotConfig): LLMProvider | null {
   return cfg.providers.find((p) => p.id === cfg.activeLLM.providerId) ?? cfg.providers[0] ?? null;
 }
 
-/** 从 config 找 embedder provider（优先 activeEmbedder，没配就 fallback 到 activeLLM 同 provider） */
+/** 从 config 找 embedder provider（必须显式配置 activeEmbedder，不自动回退到主模型） */
 export function getActiveEmbedderProvider(cfg: BotConfig): { provider: LLMProvider; modelId: string; dimension: number } | null {
-  if (cfg.activeEmbedder) {
-    const p = cfg.providers.find((x) => x.id === cfg.activeEmbedder!.providerId);
-    if (p) return { provider: p, modelId: cfg.activeEmbedder.modelId, dimension: cfg.activeEmbedder.dimension };
-  }
-  // fallback：和 activeLLM 同一个 provider
-  const llmP = getActiveProvider(cfg);
-  if (llmP) {
-    const dimGuess = llmP.baseUrl.includes('deepseek') ? 1024 : 1536;
-    return { provider: llmP, modelId: llmP.models[0]?.id ?? '', dimension: dimGuess };
-  }
-  return null;
+  const ae = cfg.activeEmbedder;
+  if (!ae?.providerId || !ae?.modelId) return null;
+  const p = cfg.providers.find((x) => x.id === ae.providerId);
+  if (!p || !p.apiKey) return null;
+  return { provider: p, modelId: ae.modelId, dimension: ae.dimension || 1536 };
 }
 
 export type { LLMProvider, ProviderProtocol, DiscoveredModel };

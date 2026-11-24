@@ -23,7 +23,22 @@ export class GroupStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf-8');
-        this.store = JSON.parse(raw) ?? {};
+        const parsed = JSON.parse(raw) ?? {};
+        // 只接受 { guildId: profile } 形状的扁平映射。
+        // 历史上同步导入曾把导出包装 { exportedAt, count, groups } 直接写进来，
+        // 导致 metadata 被当成群列出来，这里做一次清洗。
+        const clean: Record<string, GroupProfile> = {};
+        for (const [key, value] of Object.entries(parsed as Record<string, any>)) {
+          if (value && typeof value === 'object' && typeof value.guildId === 'string' && value.guildId) {
+            clean[key] = value as GroupProfile;
+          }
+        }
+        const dropped = Object.keys(parsed).length - Object.keys(clean).length;
+        this.store = clean;
+        if (dropped > 0) {
+          logger.warn(`[group-store] 忽略 ${dropped} 条脏数据（缺 guildId 的条目），已自动清洗`);
+          this.persist();
+        }
         logger.info(`[group-store] loaded ${Object.keys(this.store).length} groups from ${this.filePath}`);
       } else {
         this.store = {};
@@ -32,6 +47,11 @@ export class GroupStore {
       logger.error('[group-store] load failed', e);
       this.store = {};
     }
+  }
+
+  /** 重新从磁盘加载（Git 拉取恢复后调用） */
+  reload() {
+    this.load();
   }
 
   private persist() {
@@ -57,6 +77,7 @@ export class GroupStore {
         name: partial?.name ?? `频道 ${guildId.slice(0, 8)}`,
         impression: partial?.impression ?? '',
         jargon: partial?.jargon ?? {},
+        topics: partial?.topics ?? [],
         nicknames: partial?.nicknames ?? {},
         personaOverride: partial?.personaOverride ?? null,
         lastActiveAt: Date.now(),
@@ -137,6 +158,11 @@ ${lines}
     if (Object.keys(jargon).length) {
       const dict = Object.entries(jargon).map(([k, v]) => `- 「${k}」 = ${v}`).join('\n');
       parts.push(`## 这个群的黑话词典\n${dict}\n（在这个群里聊天时，如果你看到这些黑话，按上面的解释去理解和回应）`);
+    }
+    if (p.topics?.length) {
+      parts.push(`## 这个群常聊的话题
+${p.topics.map((t) => `- ${t}`).join('\n')}
+（聊到这些话题时，优先使用知识库里对应的设定，不要凭空编造）`);
     }
     if (Object.keys(p.nicknames).length) {
       const dict = Object.entries(p.nicknames).map(([k, v]) => `- 用户 "${k}" 外号/常被称呼为 ${v}`).join('\n');
