@@ -4,7 +4,7 @@ import { WebSocketServer } from 'ws';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { CLIENT_DIST, BUILTIN_PLUGIN_DIR, DATA_DIR } from './paths.js';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
@@ -615,6 +615,20 @@ if (fs.existsSync(CLIENT_DIST)) {
 }
 
 // ---------- 启动 ----------
+// 端口被占用说明已经有一个实例在跑（用户又点了一次快捷方式）：
+// 不要静默退出，直接把控制台打开，否则用户会觉得「点了没反应」。
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    const url = `http://localhost:${config.server.port}`;
+    logger.warn(`[api] 端口 ${config.server.port} 已被占用，可能已有实例在运行 → 打开控制台 ${url}`);
+    if (process.env.RABBIT_OPEN_BROWSER === '1') openConsole(url);
+    setTimeout(() => process.exit(0), 1200);
+    return;
+  }
+  logger.error('[api] 服务启动失败', err);
+  process.exit(1);
+});
+
 server.listen(config.server.port, config.server.host, async () => {
   logger.info(`[api] REST + WS listening on http://${config.server.host}:${config.server.port}`);
 
@@ -635,12 +649,7 @@ server.listen(config.server.port, config.server.host, async () => {
   // 打包版启动时自动打开控制台
   if (process.env.RABBIT_OPEN_BROWSER === '1') {
     const url = `http://localhost:${config.server.port}`;
-    setTimeout(() => {
-      const cmd = process.platform === 'win32'
-        ? `start "" "${url}"`
-        : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
-      exec(cmd, () => {});
-    }, 800);
+    setTimeout(() => openConsole(url), 800);
   }
 });
 
@@ -663,5 +672,21 @@ const shutdown = async () => {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('exit', () => {
-  try { fs.unlinkSync(path.join(DATA_DIR, 'rabbit.pid')); } catch { /* ignore */ }
+  try {
+    // 只删自己写的 pid：重复启动的实例不能把正在运行那个实例的 pid 文件删掉
+    const pidFile = path.join(DATA_DIR, 'rabbit.pid');
+    if (fs.readFileSync(pidFile, 'utf-8').trim() === String(process.pid)) fs.unlinkSync(pidFile);
+  } catch { /* ignore */ }
 });
+
+/** 用系统默认浏览器打开控制台 */
+function openConsole(url: string) {
+  if (process.platform === 'win32') {
+    // execFile 传 argv，避免 cmd 的引号解析问题
+    execFile('cmd', ['/c', 'start', '', url], { windowsHide: true }, () => {});
+  } else if (process.platform === 'darwin') {
+    execFile('open', [url], () => {});
+  } else {
+    execFile('xdg-open', [url], () => {});
+  }
+}
