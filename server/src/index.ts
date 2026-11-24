@@ -21,6 +21,8 @@ app.use(express.json({ limit: '1mb' }));
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
+// ws 会把 http server 的 error 事件再 emit 一次；没有监听器会让进程直接崩溃（如端口被占用）
+wss.on('error', () => { /* 实际处理见下方 server.on('error') */ });
 logger.attach(wss);
 
 let config = loadConfig();
