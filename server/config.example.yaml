@@ -44,6 +44,29 @@ vision:
   maxImages: 1                # 每条消息最多识几张（1-4）
   prompt: "详细描述这张图片（中文），按顺序说明：1) 画面主体是什么、在做什么；2) 场景或风格；3) 图中所有可见文字，原样抄写，不要漏；4) 如果是表情包，说明它的情绪和梗；5) 如果是截图，说明是什么界面、显示了哪些关键信息。只描述看得见的内容，不要编造，也不要闲聊。"
 
+# 语音回复（TTS）：被 @ / 私聊时按概率把回复念一遍
+tts:
+  enabled: true
+  engine: "mimo"            # 二选一：mimo（上传音频复刻）/ fish（Fish Audio 持久音色）
+  probability: 0.3          # 被叫时转语音的概率 0-1
+  maxPerDay: 20             # 每天最多几条语音
+  maxChars: 100             # 超过多少字只发文字
+  edge:                     # 免费兜底
+    voice: "zh-CN-XiaoxiaoNeural"
+    rate: "+0%"             # 语速
+    pitch: "+0Hz"           # 音调
+    volume: "+0%"           # 音量
+  provider:                 # 从「模型设置」的 Provider 里选，留空走 Edge
+    providerId: ""          # 例如 mimo
+    modelId: ""             # 例如 mimo-v2.5-tts
+    voice: "mimo_default"
+    style: ""               # 可选，如「用温柔撒娇的语气说」
+    sampleFile: ""          # voiceclone 参考音频（在界面里上传，自动写入）
+  fish:                     # engine=fish 时使用
+    apiKey: ""
+    voiceId: ""             # 音色页 URL 里的 reference_id
+    model: "s2.1-pro-free"
+
 plugins:
   dir: "./plugins"
   enable:

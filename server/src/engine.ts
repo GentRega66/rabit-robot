@@ -15,6 +15,7 @@ import { ProactiveChatter } from './proactive.js';
 import { compilePersona } from './persona-compiler.js';
 import { shouldReplyLLM, replyGate } from './should-reply.js';
 import { describeImages } from './vision.js';
+import { MediaLibrary } from './media-library.js';
 import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
 import { BUILTIN_PLUGIN_DIR } from './paths.js';
 import { DshToolBridge } from './dsh-bridge.js';
@@ -24,6 +25,7 @@ import { CoreMemoryStore } from './core-memory.js';
 import { InnerLife } from './inner-life.js';
 import { StatsStore } from './stats.js';
 import { KnowledgeBase } from './knowledge.js';
+import { cleanForSpeech, synthesize } from './tts.js';
 import { logger } from './logger.js';
 
 /**
@@ -36,6 +38,7 @@ export class NewBotEngine {
   private adapter!: ChatAdapter;
   private ctx!: BotContext;
   public groupStore = new GroupStore();
+  public mediaLibrary = new MediaLibrary();
   /** 每日统计（@ 次数 / 回复条数） */
   public stats = new StatsStore();
   public mem0!: Mem0Client;
@@ -97,7 +100,7 @@ export class NewBotEngine {
     // 2. 选择适配器（注入 groupStore + mem0 + mood + 内心 + 知识库）
     this.adapter = this.config.mode === 'dsh'
       ? new DSHAdapter(this.config, this.groupStore)
-      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge);
+      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary);
     logger.info(`[engine] run mode = ${this.config.mode}, adapter = ${this.adapter.name}`);
 
     // 3. 构造上下文
@@ -191,7 +194,7 @@ export class NewBotEngine {
 
     this.adapter = next.mode === 'dsh'
       ? new DSHAdapter(next, this.groupStore)
-      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge);
+      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary);
 
     this.proactive.stop();
     this.proactive.start();
@@ -217,16 +220,83 @@ export class NewBotEngine {
     return this.groupDigest.run(key);
   }
 
+  /** 从 QQ 拉取群成员列表，批量刷新主昵称与别名（控制台「从 QQ 同步」按钮用） */
+  async syncGroupMembers(key: string): Promise<{ ok: boolean; count: number; error?: string }> {
+    try {
+      const members = await this.qq.fetchGroupMembers(key);
+      let count = 0;
+      for (const m of members) {
+        if (!m.name) continue;
+        this.groupStore.rememberMember(key, m.id, m.name);
+        count++;
+      }
+      logger.info(`[engine] 同步群成员 ${key.slice(0, 8)}…：更新 ${count} 人`);
+      return { ok: true, count };
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      logger.warn(`[engine] 同步群成员失败: ${msg}`);
+      return { ok: false, count: 0, error: msg };
+    }
+  }
+
+  /** 机器人在群内的实时状态（控制台诊断用） */
+  async getGroupState(key: string) {
+    return this.qq.fetchBotState(key);
+  }
+
+  /**
+   * 首次遇到某个群（或资料过期）时，从 QQ 拉官方群资料，自动补真实群名/分类/标签。
+   * 异步执行、失败静默，绝不阻塞消息处理。12 小时内不重复拉。
+   */
+  private async ensureGroupInfo(key: string) {
+    try {
+      const p = this.groupStore.get(key);
+      if (!p) return;
+      if (Date.now() - (p.groupInfo?.updatedAt ?? 0) < 12 * 3600_000) return;
+      const info = await this.qq.fetchGroupInfo(key);
+      if (!info.name) return;
+      const patch: any = { groupInfo: { ...info, updatedAt: Date.now() } };
+      // 只在群名还是占位时覆盖，用户手改过的名字不动
+      if (/^(QQ群|频道)\s/.test(p.name)) patch.name = info.name;
+      this.groupStore.update(key, patch);
+      logger.info(`[engine] 已同步群资料「${info.name}」，成员 ${info.memberNum} 人`);
+    } catch (e: any) {
+      logger.debug(`[engine] 拉群资料失败（非致命）: ${String(e?.message ?? e).slice(0, 120)}`);
+    }
+  }
+
   private async onMessage(msg: ChatMessage) {
     const key = sessionKeyOf(msg);
 
     // ===== 1. 所有消息都 touch 群（记录活跃时间 + 自动建 profile） =====
     // QQ 群没有 guild_id，用 group_openid 作为群标识，否则群聊管理永远不会生效
     if (key) {
-      this.groupStore.getOrCreate(key, msg.groupOpenid ? { name: `QQ群 ${msg.groupOpenid.slice(-6)}` } : undefined);
-      // 自动登记发言人，生成可编辑的昵称条目（已有则不覆盖）
-      if (msg.groupOpenid && msg.userId) {
+      // 群聊 / 频道 / 私聊都建一条会话档案，私聊用于管理称呼和关系印象
+      const isDm = !msg.groupOpenid && !msg.guildId;
+      this.groupStore.getOrCreate(
+        key,
+        isDm
+          ? { name: msg.username || '私聊', kind: 'dm' }
+          : msg.groupOpenid
+            ? { name: `QQ群 ${msg.groupOpenid.slice(-6)}`, kind: 'group' }
+            : { kind: 'group' },
+      );
+      // 自动补真实群名/群资料（不 await，绝不拖慢回复）
+      if (msg.groupOpenid) void this.ensureGroupInfo(key);
+      // 自动登记发言人：主昵称自动跟随 QQ 最新昵称，见过的名字都收进别名表
+      // 群聊和私聊都登记发言人：私聊时这里就是"对方"，称呼/昵称同样适用
+      if (msg.userId) {
         this.groupStore.rememberMember(key, msg.userId, msg.username);
+      }
+      // 历史会话可能没标 kind（早期私聊被当成群），收到私聊时立即纠正
+      if (isDm && this.groupStore.get(key)?.kind !== 'dm') {
+        this.groupStore.update(key, { kind: 'dm' });
+      }
+      // 别人 @ 谁，QQ 就告诉我们那个 openid 此刻被叫做什么 → 收进别名表（解决"不同人不同称呼"）
+      if (msg.groupOpenid && msg.mentions?.length) {
+        for (const m of msg.mentions) {
+          this.groupStore.seeAlias(key, m.id, m.name);
+        }
       }
     }
 
@@ -238,12 +308,37 @@ export class NewBotEngine {
       if (v?.enabled && v.mode === 'native') {
         // 图片直传：原图交给 adapter 随主模型请求发出（最准），这里只补个占位文本
         if (!msg.content.trim()) msg.content = '（发了一张图片）';
+        // native 模式没有文字描述；若开了素材收集，额外识别一次专门用于打标入库
+        if (this.config.media.enabled && this.config.media.stickers) {
+          const descs = await describeImages(this.config, msg.images);
+          msg.images.forEach((img, i) => {
+            const d = descs[i] ?? descs[0];
+            if (d && img.url) {
+              this.mediaLibrary.add(
+                { url: img.url, description: d, groupId: msg.groupOpenid, senderName: msg.username },
+                this.config.media,
+              );
+            }
+          });
+        }
       } else {
         const descs = await describeImages(this.config, msg.images);
         const block = descs.length
           ? descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')
           : '（发了一张图片）';
         msg.content = `${msg.content} ${block}`.trim();
+        // 顺手收录进素材库：群里发过的表情包/图片，之后相似场景可直接复用
+        if (this.config.media.enabled && this.config.media.stickers) {
+          msg.images.forEach((img, i) => {
+            const d = descs[i] ?? descs[0];
+            if (d && img.url) {
+              this.mediaLibrary.add(
+                { url: img.url, description: d, groupId: msg.groupOpenid, senderName: msg.username },
+                this.config.media,
+              );
+            }
+          });
+        }
         msg.images = undefined; // 已消化，后续流程只看 content
       }
     }
@@ -320,6 +415,10 @@ export class NewBotEngine {
     logger.info(`[engine] 接话 (${replyReason}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
     const reply = await this.adapter.handle(msg, this.buildMsgContext(msg, key), recent);
     if (reply) {
+      // 私聊走 C2C 接口；群/频道维持原逻辑
+      reply.dm = !msg.groupOpenid && !msg.guildId;
+      // 语音：被叫（@ / 私聊 / 昵称关键词）且抽中概率时才发，避免每条都吵
+      reply.voice = this.shouldSpeak(msg, replyReason.startsWith('keyword'));
       await this.sendReply(reply);
       this.stats.incReply();
       this.proactive?.noteBotReply(key);
@@ -339,7 +438,12 @@ export class NewBotEngine {
 
     const target = msg.groupOpenid || msg.channelId;
     const reply = (content: string) =>
-      this.sendReply({ channelId: target, content, replyMessageId: msg.id });
+      this.sendReply({
+        channelId: target,
+        content,
+        replyMessageId: msg.id,
+        dm: !msg.groupOpenid && !msg.guildId,
+      });
 
     const isPrivate = !msg.groupOpenid && !msg.guildId;
     const allowed = isPrivate || (this.config.inner?.readerIds ?? []).includes(msg.userId);
@@ -435,7 +539,8 @@ export class NewBotEngine {
   private buildMsgContext(msg: ChatMessage, key: string): BotContext {
     const target = msg.groupOpenid || msg.channelId;
     if (!key || !target) return this.ctx;
-    const name = this.groupStore.get(key)?.name || (msg.groupOpenid ? 'QQ 群' : '频道');
+    const isDm = !msg.groupOpenid && !msg.guildId;
+    const name = this.groupStore.get(key)?.name || (isDm ? '私聊' : msg.groupOpenid ? 'QQ 群' : '频道');
     return {
       ...this.ctx,
       builtinTools: this.reminders.buildTools({
@@ -480,25 +585,156 @@ export class NewBotEngine {
     }
   }
 
+  /** 今日已发语音计数（防刷屏；重启归零可接受） */
+  private ttsSentToday = { day: '', count: 0 };
+
+  private ttsQuotaLeft(): number {
+    const t = this.config.tts;
+    if (!t?.enabled) return 0;
+    const day = new Date().toISOString().slice(0, 10);
+    if (this.ttsSentToday.day !== day) this.ttsSentToday = { day, count: 0 };
+    return Math.max(0, t.maxPerDay - this.ttsSentToday.count);
+  }
+
+  /** 是否给这条回复配语音：被叫 +（概率 或 对方明确要语音）+ 每日额度 */
+  private shouldSpeak(msg: ChatMessage, byKeyword = false): boolean {
+    const t = this.config.tts;
+    if (!t?.enabled) return false;
+    // 群里的“@”有时只是文本，QQ 不会发 GROUP_AT 事件；按昵称关键词叫到也算被叫
+    const wantsVoice = /发.{0,4}语音|用语音|语音.{0,3}(说|回|发|念|唱)|说给我听|念给我听|想听你(说|唱)/.test(msg.content);
+    if (!msg.atBot && !byKeyword && !wantsVoice) return false;
+    if (this.ttsQuotaLeft() <= 0) return false;
+    // 对方明确要语音时不抽概率，直接发，否则会出现“说给你听”却只有文字
+    if (wantsVoice) return true;
+    const p = Math.max(0, Math.min(1, t.probability ?? 0));
+    return Math.random() < p;
+  }
+
+  /** 今日已发图计数（防刷屏；重启归零可接受） */
+  private mediaSentToday = { day: '', count: 0 };
+
+  private mediaQuotaLeft(): number {
+    const m = this.config.media;
+    if (!m.enabled) return 0;
+    const day = new Date().toISOString().slice(0, 10);
+    if (this.mediaSentToday.day !== day) this.mediaSentToday = { day, count: 0 };
+    return Math.max(0, m.maxPerDay - this.mediaSentToday.count);
+  }
+
   private async sendReply(reply: BotReply): Promise<boolean> {
+    const mediaCfg = this.config.media;
+    // 媒体能力关闭时不发图；开启也受「单条上限」和「每日上限」约束
+    const maxImages = mediaCfg.enabled
+      ? Math.min(mediaCfg.maxPerReply, this.mediaQuotaLeft())
+      : 0;
+    // 先从正文里抽出图片标记（![描述](url) / [img:url] / [sticker:id]），剩下的纯文本照常分段
+    const { text, images } = extractImages(reply.content, maxImages);
     // 参考 AstrBot 的分段回复：按句末标点拆成几条，带打字延迟地连着发，更像真人
-    const segments = segmentReply(reply.content);
-    let allOk = true;
-    for (let i = 0; i < segments.length; i++) {
-      if (i > 0) await sleep(typingDelay(segments[i]));
-      // 每段都带上 msg_id：QQ 群里不带 msg_id 会被当成主动消息，没权限会直接失败
-      // msg_seq 必须逐段递增，否则 QQ 会以「消息被去重」拒掉第 2 段之后的内容
-      const ok = await this.qq.send(reply.channelId, segments[i], reply.replyMessageId, i + 1);
-      if (!ok) {
-        allOk = false;
-        break;
+    const segments = segmentReply(text);
+
+    // 每段都带上 msg_id：QQ 群里不带 msg_id 会被当成主动消息，没权限会直接失败
+    // msg_seq 必须逐段递增，否则 QQ 会以「消息被去重」拒掉第 2 段之后的内容
+    const sendSegments = async (seqOffset: number): Promise<boolean> => {
+      for (let i = 0; i < segments.length; i++) {
+        if (i > 0) await sleep(typingDelay(segments[i]));
+        const seq = seqOffset + i + 1;
+        const ok = reply.dm
+          ? await this.qq.sendPrivate(reply.channelId, segments[i], reply.replyMessageId, seq)
+          : await this.qq.send(reply.channelId, segments[i], reply.replyMessageId, seq);
+        if (!ok) return false;
       }
+      return true;
+    };
+
+    const sendImages = async (seqStart: number) => {
+      for (let j = 0; j < images.length; j++) {
+        await sleep(300);
+        const token = images[j];
+        const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
+        const url = stickerId
+          ? (() => {
+              const it = this.mediaLibrary.get(stickerId);
+              return it ? this.mediaLibrary.sendUrl(it, mediaCfg) : '';
+            })()
+          : token;
+        if (!url) continue;
+        try {
+          if (reply.dm) {
+            await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, seqStart + j);
+          } else {
+            await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, seqStart + j);
+          }
+          this.mediaSentToday.count++;
+          if (stickerId) this.mediaLibrary.markUsed(stickerId);
+          logger.info(`[media] 已发送${stickerId ? `表情包 ${stickerId}` : '图片'}`);
+        } catch (e: any) {
+          logger.warn(`[media] 发图失败（跳过）：${e?.message ?? e}`);
+        }
+      }
+    };
+
+    // 先合成语音：成功就只发语音，不再发文字（图片仍照常发）
+    // 超过 maxChars 的回复语音会念不全，这种情况直接发文字，避免内容丢失
+    const speakText = text ? cleanForSpeech(text) : '';
+    const tooLong = !!speakText && speakText.length > this.config.tts.maxChars;
+    if (tooLong) logger.info(`[tts] 回复 ${speakText.length} 字，超过上限 ${this.config.tts.maxChars}，改发文字`);
+    let audio: Awaited<ReturnType<typeof synthesize>> = null;
+    if (reply.voice && speakText && !tooLong && this.ttsQuotaLeft() > 0) {
+      const t0 = Date.now();
+      logger.info(`[tts] 合成中… ${speakText.length} 字（engine=${this.config.tts.engine}）`);
+      audio = await synthesize(text, this.config.tts, this.config.providers);
+      logger.info(`[tts] 合成${audio ? '完成' : '失败'} ${Date.now() - t0}ms`);
     }
+    if (audio) {
+      if (images.length) await sendImages(1);
+      const ok = await this.qq.sendVoice(
+        reply.channelId,
+        audio.data,
+        audio.fileName,
+        !!reply.dm,
+        reply.replyMessageId,
+        images.length + 1,
+      );
+      if (ok) {
+        this.ttsSentToday.count++;
+        logger.info(`[tts] 已发送语音 ${Math.round(audio.data.length / 1024)}KB（跳过文字）`);
+        return true;
+      }
+      // 语音没发出去时退回文字，避免这条回复彻底消失
+      logger.warn('[tts] 语音发送失败，改发文字');
+      return await sendSegments(images.length + 1);
+    }
+
+    // 没有语音：正常发文字，再补图片
+    const allOk = await sendSegments(0);
+    if (allOk && images.length) await sendImages(segments.length + 1);
     return allOk;
   }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 从回复正文中抽出图片标记：
+ *   ![描述](https://...png) 或 [img:https://...png] 或 [sticker:素材id]
+ * 返回去掉标记后的纯文本，以及待发送的 token 列表（受 max 限制）。
+ * max=0 时只清理标记、不发送——用于「媒体能力关闭」。
+ */
+function extractImages(content: string, max: number): { text: string; images: string[] } {
+  const images: string[] = [];
+  const re = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[img:\s*(https?:\/\/[^\s\]]+)\]|\[sticker:\s*([a-z0-9]+)\]/gi;
+  const text = content
+    .replace(re, (_m, a: string, b: string, c: string) => {
+      if (max > 0 && images.length < max) {
+        const token = c ? `sticker:${c}` : a || b;
+        if (token && !images.includes(token)) images.push(token);
+      }
+      return '';
+    })
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  return { text, images };
+}
 
 /** 短文本按句末标点切分；长文本不分段，避免刷屏 */
 function segmentReply(content: string): string[] {

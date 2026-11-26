@@ -25,6 +25,21 @@ export interface Mem0Memory {
   created_at?: string;
 }
 
+/** 从聊天内容里提取可用于「原文匹配」的关键词：英文专有名词、引号内容 */
+function extractKeywords(text: string): string[] {
+  const out = new Set<string>();
+  // 英文/数字专有名词：piaji、ff14、abc_1
+  for (const w of text.match(/[A-Za-z][A-Za-z0-9_-]{2,}/g) ?? []) {
+    out.add(w.toLowerCase());
+  }
+  // 引号里的短词（中文人名/外号）
+  for (const m of text.matchAll(/[「"“『']([^」"”』']{2,12})[」"”』']/g)) {
+    const w = m[1].trim().toLowerCase();
+    if (w) out.add(w);
+  }
+  return [...out].slice(0, 5);
+}
+
 export class Mem0Client {
   private memory: InstanceType<typeof Memory> | null = null;
   private dataDir: string;
@@ -116,6 +131,35 @@ export class Mem0Client {
     }
   }
 
+  /** 全量记忆缓存（关键词兜底用，60 秒内复用，避免每条消息都读库） */
+  private allCache: { at: number; items: Mem0Memory[] } | null = null;
+
+  /**
+   * 关键词兜底召回。
+   * 语义检索对「piaji」这类短名字不敏感（embedding 命中率低），
+   * 这里直接从全量记忆里做原文包含匹配，专治「提到某个人但想不起来」。
+   */
+  async keywordSearch(text: string, limit = 3): Promise<Mem0Memory[]> {
+    const words = extractKeywords(text);
+    if (!words.length) return [];
+    try {
+      const now = Date.now();
+      if (!this.allCache || now - this.allCache.at > 60_000) {
+        this.allCache = { at: now, items: await this.listAll() };
+      }
+      const scored = this.allCache.items
+        .map((m) => {
+          const mem = String(m.memory ?? '').toLowerCase();
+          return { m, hits: words.filter((w) => mem.includes(w)).length };
+        })
+        .filter((x) => x.hits > 0)
+        .sort((a, b) => b.hits - a.hits);
+      return scored.slice(0, limit).map((x) => x.m);
+    } catch {
+      return [];
+    }
+  }
+
   async search(
     query: string,
     scope: { userId?: string; agentId?: string },
@@ -148,7 +192,8 @@ export class Mem0Client {
       .join('\n');
     return (
       `# 关于用户的记忆（从本地长期记忆库召回）\n\n` +
-      `以下是关于这个用户/这个群的已知事实，请在回复中自然地利用这些信息。\n\n${lines}`
+      `以下是关于这个人/这个群的已知事实，请在回复中自然地利用这些信息。\n` +
+      `注意：其中一部分可能来自你和 TA 在其他群的交流。你可以自然地记得这些事，但不要把"你在别的群说过"这类跨群细节说破。\n\n${lines}`
     );
   }
 

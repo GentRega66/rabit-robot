@@ -55,7 +55,8 @@ export class QQAdapter {
     this.client.on(EV.GROUP_AT_MESSAGE_CREATE, (d) => this.translate(d, 'group', true));
     // QQ 群全量消息（需要开放平台开"接收所有消息"开关，intents 已包含）
     this.client.on(EV.GROUP_MESSAGE_CREATE, (d) => this.translate(d, 'group', false));
-    // 私聊
+    // 私聊：QQ 官方 v2 的事件名是 C2C_MESSAGE_CREATE（旧名 DIRECT_MESSAGE_CREATE 一并兼容）
+    this.client.on(EV.C2C_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true));
     this.client.on(EV.DIRECT_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true));
 
     // Intents：按官方 v2 文档的位掩码
@@ -73,6 +74,99 @@ export class QQAdapter {
   async stop() {
     await this.client?.close();
     logger.info('QQ Adapter 已断开');
+  }
+
+  /**
+   * 拉取群成员列表（控制台「从 QQ 同步昵称」按钮用）。
+   * 需要开放平台「获取群成员信息」权限，未开通会抛出带状态码的错误。
+   */
+  async fetchGroupMembers(groupOpenid: string): Promise<Array<{ id: string; name: string }>> {
+    if (!this.client) throw new Error('QQ 网关未连接，无法拉取成员列表（检查 AppID/AppSecret 配置）');
+    return this.client.getGroupMembers(groupOpenid);
+  }
+
+  /** 拉群基本信息（群名/简介/分类/标签/人数） */
+  async fetchGroupInfo(groupOpenid: string) {
+    if (!this.client) throw new Error('QQ 网关未连接');
+    return this.client.getGroupInfo(groupOpenid);
+  }
+
+  /** 拉机器人在群内的状态（全量消息开关/角色/主动推送授权） */
+  async fetchBotState(groupOpenid: string) {
+    if (!this.client) throw new Error('QQ 网关未连接');
+    return this.client.getBotGroupState(groupOpenid);
+  }
+
+  /** 发送图片等富媒体（先按 URL 上传，再以 msg_type=7 回复） */
+  async sendMedia(
+    groupOpenid: string,
+    url: string,
+    replyMessageId?: string,
+    msgSeq?: number,
+    fileType = 1,
+  ): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      const fileInfo = await this.client.uploadGroupMedia(groupOpenid, url, fileType);
+      await this.client.sendGroupMedia(groupOpenid, fileInfo, replyMessageId, msgSeq);
+      logger.info(`[QQ] ✅ 富媒体发送成功 target=${groupOpenid.slice(0, 8)}…`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 富媒体发送失败: ${String(e?.message ?? e).slice(0, 200)}`);
+      return false;
+    }
+  }
+
+  /** 发送语音（二进制直传，file_type=3；私聊走 /v2/users） */
+  async sendVoice(
+    target: string,
+    data: Buffer,
+    fileName: string,
+    dm = false,
+    replyMessageId?: string,
+    msgSeq?: number,
+  ): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      logger.info(`[tts] 开始上传语音${dm ? '（私聊）' : '（群）'} ${Math.round(data.length / 1024)}KB`);
+      const fileInfo = dm
+        ? await this.client.uploadPrivateMediaData(target, data, fileName, 3)
+        : await this.client.uploadGroupMediaData(target, data, fileName, 3);
+      if (dm) await this.client.sendPrivateMedia(target, fileInfo, replyMessageId, msgSeq);
+      else await this.client.sendGroupMedia(target, fileInfo, replyMessageId, msgSeq);
+      logger.info(`[QQ] ✅ 语音发送成功${dm ? '（私聊）' : ''} target=${target.slice(0, 8)}…`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 语音发送失败: ${String(e?.message ?? e).slice(0, 200)}`);
+      return false;
+    }
+  }
+
+  /** 发私聊文本（C2C） */
+  async sendPrivate(openid: string, content: string, replyMessageId?: string, msgSeq?: number): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      await this.client.sendPrivateMessage(openid, content, replyMessageId, msgSeq);
+      logger.info(`[QQ] ✅ 发送成功（私聊）target=${openid.slice(0, 8)}…`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 私聊发送失败: ${String(e?.message ?? e).slice(0, 200)}`);
+      return false;
+    }
+  }
+
+  /** 发私聊富媒体（C2C） */
+  async sendPrivateMedia(openid: string, url: string, replyMessageId?: string, msgSeq?: number, fileType = 1): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      const fileInfo = await this.client.uploadPrivateMedia(openid, url, fileType);
+      await this.client.sendPrivateMedia(openid, fileInfo, replyMessageId, msgSeq);
+      logger.info(`[QQ] ✅ 富媒体发送成功（私聊）target=${openid.slice(0, 8)}…`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 私聊富媒体发送失败: ${String(e?.message ?? e).slice(0, 200)}`);
+      return false;
+    }
   }
 
   /**
@@ -132,10 +226,12 @@ export class QQAdapter {
       const rawName = author.username ?? author.nickname ?? author.member_nick ?? '';
       const username = rawName || (userId ? `群友${userId.slice(-4)}` : '群友');
 
+      const isDm = kind === 'dm';
       const msg: ChatMessage = {
         id: raw.id ?? raw.msg_id ?? '',
         guildId: raw.guild_id ?? '',
-        channelId: raw.channel_id ?? '',
+        // 私聊没有 channel_id，用对方 openid 当目标/会话键，发送时也用它
+        channelId: isDm ? userId : (raw.channel_id ?? ''),
         groupOpenid: raw.group_openid ?? '',
         userId,
         username,
@@ -143,6 +239,7 @@ export class QQAdapter {
         images: this.extractImages(raw),
         timestamp: raw.timestamp ? new Date(raw.timestamp).getTime() : Date.now(),
         atBot,
+        mentions: this.collectMentions(raw),
         raw,
       };
       logger.info(
@@ -170,6 +267,18 @@ export class QQAdapter {
           (x.contentType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)(\?|$)/i.test(x.url)),
       );
     return images.length ? images : undefined;
+  }
+
+  /** 从事件 mentions[] 里挑出真实用户（过滤机器人自己/其他机器人），用于自动收集别名 */
+  private collectMentions(raw: any): Array<{ id: string; name: string }> {
+    const out: Array<{ id: string; name: string }> = [];
+    for (const m of raw.mentions ?? []) {
+      if (m?.bot) continue;
+      const id = m?.id ?? m?.member_openid;
+      const name = m?.username ?? m?.nick ?? m?.member_nick;
+      if (id && name) out.push({ id: String(id), name: String(name) });
+    }
+    return out;
   }
 
   /**

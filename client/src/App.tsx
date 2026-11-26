@@ -9,13 +9,15 @@ import Memories from './pages/Memories';
 import Knowledge from './pages/Knowledge';
 import Reminders from './pages/Reminders';
 import Inner from './pages/Inner';
+import Usage from './pages/Usage';
 import { wsURL, api } from './api';
 import type { LogEntry } from './api';
 import { NavIcon, Icon } from './components/NavIcon';
 
 const navItems = [
   { to: '/',           label: '仪表盘',    icon: 'home' },
-  { to: '/groups',     label: '群聊管理',  icon: 'groups' },
+  { to: '/usage',      label: '用量',      icon: 'chart' },
+  { to: '/groups',     label: '聊天管理',  icon: 'groups' },
   { to: '/memories',   label: '记忆管理',  icon: 'memories' },
   { to: '/knowledge',  label: '知识库',    icon: 'kb' },
   { to: '/reminders',  label: '定时任务',  icon: 'clock' },
@@ -148,6 +150,7 @@ export default function App() {
         <main className="glass rounded-3xl p-6 flex-1 min-h-0 overflow-y-auto">
           <Routes>
             <Route path="/" element={<Dashboard ws={wsRef.current} />} />
+            <Route path="/usage" element={<Usage />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/memories" element={<Memories />} />
             <Route path="/knowledge" element={<Knowledge />} />

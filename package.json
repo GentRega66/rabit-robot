@@ -1,6 +1,6 @@
 {
   "name": "new-bot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "基于 QQ Agent 官方协议的可扩展 QQ 机器人",
   "workspaces": [

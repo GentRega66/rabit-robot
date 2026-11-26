@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react';
-import { api, type GroupProfile } from '../api';
+import {
+  api, confirmPendingAlias, ignorePendingAlias, fetchGroupState,
+  type GroupProfile, type GroupState,
+} from '../api';
 import { Icon } from '../components/NavIcon';
 
 export default function Groups() {
   const [groups, setGroups] = useState<GroupProfile[]>([]);
   const [selected, setSelected] = useState<GroupProfile | null>(null);
+  const [tab, setTab] = useState<'group' | 'dm'>('group');
   const [saving, setSaving] = useState(false);
   const [digesting, setDigesting] = useState(false);
+  const [pendingBind, setPendingBind] = useState<Record<string, string>>({});
+  const [gstate, setGstate] = useState<{ loading: boolean; data?: GroupState; error?: string }>({ loading: false });
+  const [aliasDraft, setAliasDraft] = useState<Record<string, string>>({});
   const [renameDraft, setRenameDraft] = useState<{ guildId: string; name: string } | null>(null);
   const [jargonDraft, setJargonDraft] = useState<{ word: string; meaning: string } | null>(null);
   const [topicDraft, setTopicDraft] = useState('');
@@ -30,6 +37,29 @@ export default function Groups() {
 
   useEffect(() => { reload(); }, []);
 
+  // 选中群变化时拉一次实时状态（全量消息开关 / 角色 / 主动推送授权）
+  const loadState = async (gid: string) => {
+    setGstate({ loading: true });
+    try {
+      const r = await fetchGroupState(gid);
+      setGstate({ loading: false, data: r.data, error: r.ok ? undefined : r.error });
+    } catch (e: any) {
+      setGstate({ loading: false, error: String(e?.message ?? e) });
+    }
+    // 群名/群资料是后端异步从 QQ 拉取的，刷新状态时顺带把这两项同步到界面
+    const list = await api<GroupProfile[]>('/api/groups').catch(() => [] as GroupProfile[]);
+    const fresh = list.find((g) => g.guildId === gid);
+    if (fresh) {
+      setSelected((prev) => prev && prev.guildId === gid
+        ? { ...prev, name: fresh.name, groupInfo: fresh.groupInfo }
+        : prev);
+    }
+  };
+  useEffect(() => {
+    if (selected) void loadState(selected.guildId);
+    else setGstate({ loading: false });
+  }, [selected?.guildId]);
+
   const save = async () => {
     if (!selected) return;
     setSaving(true);
@@ -51,7 +81,7 @@ export default function Groups() {
     const target = selected;
     setConfirmState({
       title: '删除群配置',
-      message: `确定删除「${target.name}」的全部配置？印象、黑话、昵称映射都会一起清掉，无法恢复。`,
+      message: `确定删除「${target.name}」的全部配置？印象、称呼、别名都会一起清掉，无法恢复。`,
       onConfirm: async () => {
         setConfirmState(null);
         await api(`/api/groups/${target.guildId}`, { method: 'DELETE' });
@@ -77,6 +107,52 @@ export default function Groups() {
     } finally {
       setDigesting(false);
     }
+  };
+
+  // 别名编辑
+  const addAlias = (uid: string, name: string) => {
+    if (!selected) return;
+    const n = name.trim();
+    if (!n) return;
+    const list = selected.aliases?.[uid] ?? [];
+    if (list.includes(n)) return;
+    setSelected({ ...selected, aliases: { ...(selected.aliases ?? {}), [uid]: [n, ...list] } });
+    setAliasDraft({ ...aliasDraft, [uid]: '' });
+  };
+  const removeAlias = (uid: string, name: string) => {
+    if (!selected) return;
+    const list = (selected.aliases?.[uid] ?? []).filter((a) => a !== name);
+    setSelected({ ...selected, aliases: { ...(selected.aliases ?? {}), [uid]: list } });
+  };
+  const toggleLock = (uid: string) => {
+    if (!selected) return;
+    const locked = { ...(selected.nicknameLocked ?? {}) };
+    if (locked[uid]) delete locked[uid]; else locked[uid] = true;
+    setSelected({ ...selected, nicknameLocked: locked });
+  };
+  // 称呼「仅本群」：勾选后不跨群同步，也不会被其他群的称呼覆盖
+  const toggleLocalOnly = (uid: string) => {
+    if (!selected) return;
+    const m = { ...(selected.addressLocalOnly ?? {}) };
+    if (m[uid]) delete m[uid]; else m[uid] = true;
+    setSelected({ ...selected, addressLocalOnly: m });
+  };
+
+  // 待确认别名建议
+  const confirmPending = async (name: string) => {
+    if (!selected) return;
+    const uid = pendingBind[name];
+    if (!uid) { flash('请先从下拉里选择要绑定到谁'); return; }
+    const r = await confirmPendingAlias(selected.guildId, name, uid);
+    if (r.data) setSelected(r.data);
+    await reload();
+    flash(`已把「${name}」加入该成员的别名`);
+  };
+  const ignorePending = async (name: string) => {
+    if (!selected) return;
+    const r = await ignorePendingAlias(selected.guildId, name);
+    if (r.data) setSelected(r.data);
+    await reload();
   };
 
   const setImpression = (v: string) => setSelected({ ...selected!, impression: v });
@@ -126,20 +202,31 @@ export default function Groups() {
     const uid = nickDraft.uid.trim();
     const nick = nickDraft.nick.trim();
     if (!uid || !nick) return;
-    setSelected({ ...selected, nicknames: { ...selected.nicknames, [uid]: nick } });
+    setSelected({
+      ...selected,
+      nicknames: { ...selected.nicknames, [uid]: nick },
+      nicknameLocked: { ...(selected.nicknameLocked ?? {}), [uid]: true },
+    });
     setNickDraft(null);
   };
+  // 手填主昵称即锁定，之后不再被 QQ 改名自动覆盖
   const setNickname = (uid: string, nick: string) =>
-    setSelected({ ...selected!, nicknames: { ...selected!.nicknames, [uid]: nick } });
+    setSelected({
+      ...selected!,
+      nicknames: { ...selected!.nicknames, [uid]: nick },
+      nicknameLocked: { ...(selected!.nicknameLocked ?? {}), [uid]: true },
+    });
   const setAddress = (uid: string, addr: string) =>
     setSelected({ ...selected!, addresses: { ...(selected!.addresses ?? {}), [uid]: addr } });
   const removeNickname = (k: string) => {
     if (!selected) return;
     const nickRest = { ...selected.nicknames };
     const addrRest = { ...(selected.addresses ?? {}) };
-    delete nickRest[k];
-    delete addrRest[k];
-    setSelected({ ...selected, nicknames: nickRest, addresses: addrRest });
+    const lockRest = { ...(selected.nicknameLocked ?? {}) };
+    const aliasRest = { ...(selected.aliases ?? {}) };
+    const localRest = { ...(selected.addressLocalOnly ?? {}) };
+    delete nickRest[k]; delete addrRest[k]; delete lockRest[k]; delete aliasRest[k]; delete localRest[k];
+    setSelected({ ...selected, nicknames: nickRest, addresses: addrRest, nicknameLocked: lockRest, aliases: aliasRest, addressLocalOnly: localRest });
   };
 
   const openRename = (g: GroupProfile) => setRenameDraft({ guildId: g.guildId, name: g.name });
@@ -159,25 +246,48 @@ export default function Groups() {
     flash('群聊名称已更新');
   };
 
+  // 群聊和私聊分成两个 Tab
+  const groupList = groups.filter((g) => g.kind !== 'dm');
+  const dmList = groups.filter((g) => g.kind === 'dm');
+  const shown = tab === 'dm' ? dmList : groupList;
+
   return (
     <div className="flex gap-6 -mx-6 p-6 h-full min-h-0">
-      {/* 群列表 */}
+      {/* 会话列表 */}
       <aside className="w-64 shrink-0 h-full min-h-0">
         <div className="glass rounded-3xl p-3 h-full flex flex-col min-h-0">
-          <div className="flex items-center justify-between mb-2 px-2 shrink-0">
-            <span className="text-sm font-bold text-ink-900 inline-flex items-center gap-1.5">
-              <Icon name="bubble" />
-              群聊列表
-            </span>
+          <div className="flex items-center justify-between mb-2 px-1 shrink-0">
+            <div className="flex gap-0.5 p-0.5 rounded-full bg-white/70">
+              {([
+                ['group', '群聊', groupList.length],
+                ['dm', '人', dmList.length],
+              ] as const).map(([id, label, n]) => (
+                <button
+                  key={id}
+                  onClick={() => { setTab(id); setSelected(null); }}
+                  className={`text-xs px-3 py-1 rounded-full transition ${
+                    tab === id
+                      ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
+                      : 'text-ink-800/60 hover:text-ink-900'
+                  }`}
+                >
+                  {label}{n > 0 && <span className="ml-1 opacity-70">{n}</span>}
+                </button>
+              ))}
+            </div>
             <button className="text-xs text-sky2-600 hover:text-sky2-500 inline-flex items-center" onClick={reload}><Icon name="refresh" /></button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-            {groups.length === 0 && (
+            {shown.length === 0 && (
               <div className="text-xs text-ink-800/50 px-2 py-4 text-center">
-                暂无群配置<br />等机器人被某个群 <b>@</b> 一次，就会自动创建
+                {tab === 'dm' ? (
+                  <>还没有私聊记录<br />有人私聊机器人一次就会自动出现</>
+                ) : (
+                  <>暂无群配置<br />等机器人被某个群 <b>@</b> 一次，就会自动创建</>
+                )}
               </div>
             )}
-            {groups.map((g) => {
+            {shown.map((g) => {
             const active = selected?.guildId === g.guildId;
             return (
               <div
@@ -192,6 +302,11 @@ export default function Groups() {
                 <div className="flex items-center gap-1">
                   <span>{g.paused ? <Icon name="mute" /> : <Icon name="bubble" />}</span>
                   <span className="font-medium text-sm truncate flex-1">{g.name}</span>
+                  {g.kind === 'dm' && (
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${active ? 'bg-white/25 text-white' : 'bg-sky2-100 text-sky2-600'}`}>
+                      私聊
+                    </span>
+                  )}
                   <button
                     className={`text-[11px] shrink-0 inline-flex items-center ${active ? 'text-white/80 hover:text-white' : 'text-ink-800/40 hover:text-sakura-500'}`}
                     title="修改群聊名称"
@@ -199,7 +314,7 @@ export default function Groups() {
                   ><Icon name="pencil" /></button>
                 </div>
                 <div className={`text-[10px] font-mono break-all ${active ? 'text-white/70' : 'text-ink-800/45'}`}>
-                  群ID：{g.guildId}
+                  {g.kind === 'dm' ? '会话ID' : '群ID'}：{g.guildId}
                 </div>
                 <div className={`text-[10px] ${active ? 'text-white/60' : 'text-ink-800/40'}`}>
                   最近活跃 {new Date(g.lastActiveAt).toLocaleString()}
@@ -221,9 +336,13 @@ export default function Groups() {
         {!selected ? (
           <div className="glass rounded-3xl p-12 text-center">
             <Icon name="bubble" size={48} className="text-sakura-400 mx-auto mb-4" />
-            <h3 className="font-bold text-ink-900 mb-2">选择一个群开始配置</h3>
+            <h3 className="font-bold text-ink-900 mb-2">
+              {tab === 'dm' ? '选择一个人开始配置' : '选择一个群开始配置'}
+            </h3>
             <p className="text-sm text-ink-800/60">
-              左侧列表里点一个群，就能改它的印象、黑话、昵称映射
+              {tab === 'dm'
+                ? '左侧点一个私聊对象，就能设私下称呼、别名和关系印象'
+                : '左侧列表里点一个群，就能改它的印象、黑话、昵称映射'}
             </p>
           </div>
         ) : (
@@ -254,29 +373,107 @@ export default function Groups() {
                 className="accent-sakura-500 w-4 h-4"
               />
               <div>
-                <div className="font-bold text-sm text-ink-900 inline-flex items-center gap-1.5"><Icon name="mute" /> 暂停在这个群里的所有回复</div>
+                <div className="font-bold text-sm text-ink-900 inline-flex items-center gap-1.5">
+                  <Icon name="mute" /> {selected.kind === 'dm' ? '暂停和这个人的所有回复' : '暂停在这个群里的所有回复'}
+                </div>
                 <div className="text-[11px] text-ink-800/50">
-                  机器人不会再主动回复这个群里的 @ 消息（全局配置不受影响）
+                  {selected.kind === 'dm'
+                    ? '机器人不会再回复这个人的私聊消息（全局配置不受影响）'
+                    : '机器人不会再主动回复这个群里的 @ 消息（全局配置不受影响）'}
                 </div>
               </div>
             </label>
 
+            {/* 群状态诊断（来自 QQ /bot_state）：私聊没有群状态，跳过 */}
+            {selected.kind !== 'dm' && (
+            <div className="glass rounded-2xl p-5">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="robot" /> 群状态诊断</h3>
+                <button
+                  className="btn-ghost !py-1 !px-3 text-xs"
+                  disabled={gstate.loading}
+                  onClick={() => selected && loadState(selected.guildId)}
+                >{gstate.loading ? '读取中…' : <><Icon name="refresh" /> 刷新</>}</button>
+              </div>
+              <p className="text-xs text-ink-800/60 mb-3">
+                机器人收不到非 @ 消息、或主动搭话失败时，先看这里。
+              </p>
+              {gstate.error ? (
+                <div className="text-xs text-sakura-500">读取失败：{gstate.error}</div>
+              ) : !gstate.data ? (
+                <div className="text-xs text-ink-800/50 py-2">{gstate.loading ? '正在读取…' : '暂无数据'}</div>
+              ) : (
+                <div className="grid sm:grid-cols-3 gap-2">
+                  <div className="rounded-2xl bg-white/60 border border-sky2-400/30 p-3">
+                    <div className="text-[11px] text-ink-800/50 mb-1">全量消息</div>
+                    <div className={`text-sm font-bold ${gstate.data.recvMsgSetting === 'all' ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {gstate.data.recvMsgSetting === 'all' ? '已开启' : gstate.data.recvMsgSetting || '未知'}
+                    </div>
+                    <div className="text-[10px] text-ink-800/40 mt-1">
+                      {gstate.data.recvMsgSetting === 'all' ? '能听到群里所有聊天' : '只收 @ 消息'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-white/60 border border-sky2-400/30 p-3">
+                    <div className="text-[11px] text-ink-800/50 mb-1">机器人角色</div>
+                    <div className="text-sm font-bold text-ink-900">
+                      {gstate.data.role === 'owner' ? '群主' : gstate.data.role === 'admin' ? '管理员' : '普通成员'}
+                    </div>
+                    <div className="text-[10px] text-ink-800/40 mt-1">
+                      {gstate.data.role === 'member' ? '非管理员，无法禁言/审批' : '拥有群管理权限'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-white/60 border border-sky2-400/30 p-3">
+                    <div className="text-[11px] text-ink-800/50 mb-1">群接收主动消息</div>
+                    <div className={`text-sm font-bold ${gstate.data.allowProactiveMsg ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {gstate.data.allowProactiveMsg ? '允许' : '未开启'}
+                    </div>
+                    <div className="text-[10px] text-ink-800/40 mt-1">
+                      平台返回的群维度状态，与手机 QQ 个人开关不同步；不影响 @ 回复
+                    </div>
+                  </div>
+                </div>
+              )}
+              {gstate.data?.joinedAt && (
+                <div className="text-[10px] text-ink-800/40 mt-2">
+                  入群时间：{new Date(gstate.data.joinedAt).toLocaleString()}
+                </div>
+              )}
+            </div>
+            )}
+
             {/* 群印象 */}
             <div className="glass rounded-2xl p-5">
-              <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="sparkles" /> 群印象</h3>
+              <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5">
+                <Icon name="sparkles" /> {selected.kind === 'dm' ? '关系印象' : '群印象'}
+              </h3>
               <p className="text-xs text-ink-800/60 mb-3">
-                一句话让模型知道这个群是什么样的：<br />
-                例子：「这是一个二次元同好群，大家都是程序员，说话喜欢混中日英」
+                {selected.kind === 'dm' ? (
+                  <>一句话让模型知道你们是什么关系：<br />
+                    例子：「他是我最信任的人，说话随意，喜欢被叫老爸」</>
+                ) : (
+                  <>一句话让模型知道这个群是什么样的：<br />
+                    例子：「这是一个二次元同好群，大家都是程序员，说话喜欢混中日英」</>
+                )}
               </p>
               <textarea
                 className="textarea"
                 rows={3}
                 value={selected.impression}
                 onChange={(e) => setImpression(e.target.value)}
-                placeholder="这个群的氛围是…"
+                placeholder={selected.kind === 'dm' ? '你们的关系是…' : '这个群的氛围是…'}
               />
+              {selected.groupInfo && (
+                <div className="mt-2 text-[11px] text-ink-800/50">
+                  官方资料：{selected.groupInfo.name}
+                  {selected.groupInfo.memberNum ? ` · ${selected.groupInfo.memberNum} 人` : ''}
+                  {selected.groupInfo.classText ? ` · ${selected.groupInfo.classText}` : ''}
+                  {selected.groupInfo.tags?.length ? ` · ${selected.groupInfo.tags.join('、')}` : ''}
+                </div>
+              )}
             </div>
 
+            {/* 以下三块是群专属：私聊没有话题 / 黑话 / 群消息整理 */}
+            {selected.kind !== 'dm' && (<>
             {/* 本群常聊话题（知识库标签） */}
             <div className="glass rounded-2xl p-5">
               <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="kb" /> 本群常聊话题</h3>
@@ -329,7 +526,9 @@ export default function Groups() {
               </div>
             </div>
 
-            {/* 自动整理 */}
+            </>)}
+
+            {/* 自动整理（群聊整理印象+黑话；私聊整理关系印象） */}
             <div className="glass rounded-2xl p-5">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="robot" /> 自动整理</h3>
@@ -338,8 +537,9 @@ export default function Groups() {
                 </button>
               </div>
               <p className="text-xs text-ink-800/60 mb-3">
-                每累计 30 条群消息，机器人会用当前模型自动总结群印象、提取群黑话并归档。
-                下面手填的群印象和黑话优先级更高，自动结果只做补充。
+                {selected.kind === 'dm'
+                  ? '每累计 30 条消息，机器人会自动总结你们的关系印象并归档。上面手填的关系印象优先级更高，自动结果只做补充。'
+                  : '每累计 30 条群消息，机器人会用当前模型自动总结群印象、提取群黑话并归档。下面手填的群印象和黑话优先级更高，自动结果只做补充。'}
               </p>
 
               {selected.auto ? (
@@ -391,40 +591,130 @@ export default function Groups() {
 
             {/* 昵称映射 */}
             <div className="glass rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center justify-between mb-2 gap-2">
                 <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="users" /> 昵称映射</h3>
                 <button className="btn-ghost !py-1 !px-3 text-xs" onClick={addNickname}>+ 加一条</button>
               </div>
               <p className="text-xs text-ink-800/60 mb-3">
-                机器人会自动登记群成员。<b>昵称</b>用于分辨"别人在说谁"；<b>称呼</b>是你希望机器人怎么叫他，
-                <b>称呼优先于昵称</b>（例如填「老爸」）。留空则用昵称；改完保存即生效。
+                {selected.kind === 'dm'
+                  ? <>机器人会自动登记对方并<b>自动跟随 QQ 改名</b>。<b>称呼</b>是你希望机器人怎么叫他，<b>优先于昵称</b>；称呼默认与群聊<b>统一</b>，勾选「仅本群」则只在当前会话生效。</>
+                  : <>机器人会自动登记群成员并<b>自动跟随 QQ 改名</b>。<b>主昵称</b>用于认人，手填后会<b>锁定</b>（不再被自动覆盖，可点锁标解锁）；
+                    <b>别名</b>收集了大家 @ 他时显示的名字，让模型能把"老王 / 小王"对上同一个人；<b>称呼</b>是你希望机器人怎么叫他，<b>优先于主昵称</b>。
+                    称呼默认<b>跨群统一</b>（在 A 群设了，B 群自动沿用）；勾选「仅本群」则只在本群生效。</>}
               </p>
               {Object.keys(selected.nicknames).length === 0 && (
-                <div className="text-xs text-ink-800/50 text-center py-6">还没有昵称条目</div>
+                <div className="text-xs text-ink-800/50 text-center py-6">
+                  {selected.kind === 'dm'
+                    ? '还没有记录，等对方发一条私聊就会自动登记，也可以点右上角「+ 加一条」手动添加'
+                    : '还没有昵称条目，等群里有人发言会自动登记，也可以点右上角「+ 加一条」手动添加'}
+                </div>
               )}
               <div className="grid md:grid-cols-2 gap-2">
-                {Object.entries(selected.nicknames).map(([uid, nick]) => (
-                  <div key={uid} className="rounded-2xl bg-white/60 border border-sky2-400/40 p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="chip bg-sakura-300/40 text-sakura-500 shrink-0" title={uid}>{uid.slice(0, 10)}</span>
-                      <button className="text-xs text-sakura-500 hover:text-sakura-500/70" onClick={() => removeNickname(uid)}>×</button>
+                {Object.entries(selected.nicknames).map(([uid, nick]) => {
+                  const aliases = (selected.aliases?.[uid] ?? []).filter((a) => a !== nick);
+                  const locked = !!selected.nicknameLocked?.[uid];
+                  return (
+                    <div key={uid} className="rounded-2xl bg-white/60 border border-sky2-400/40 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="chip bg-sakura-300/40 text-sakura-500 shrink-0" title={uid}>{uid.slice(0, 10)}</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            className={`text-[10px] px-1.5 py-0.5 rounded-lg ${locked ? 'bg-amber-300/50 text-amber-700' : 'bg-ink-900/5 text-ink-800/40'}`}
+                            title={locked ? '已锁定：不会被 QQ 改名覆盖，点此解锁' : '未锁定：会自动跟随 QQ 改名，点此锁定'}
+                            onClick={() => toggleLock(uid)}
+                          >{locked ? '🔒 已锁定' : '🔓 未锁定'}</button>
+                          <button className="text-xs text-sakura-500 hover:text-sakura-500/70" onClick={() => removeNickname(uid)}>×</button>
+                        </div>
+                      </div>
+                      <input
+                        className="input !py-1 !text-sm"
+                        value={nick}
+                        onChange={(e) => setNickname(uid, e.target.value)}
+                        placeholder="主昵称（用于认人）"
+                      />
+                      {aliases.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {aliases.map((a) => (
+                            <span key={a} className="chip bg-cream-200/60 text-ink-800/70 inline-flex items-center gap-1 !text-[10px] !py-0.5">
+                              {a}
+                              <button className="text-ink-800/40 hover:text-sakura-500" onClick={() => removeAlias(uid, a)}>×</button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex gap-1.5">
+                        <input
+                          className="input !py-1 !text-xs flex-1"
+                          value={aliasDraft[uid] ?? ''}
+                          onChange={(e) => setAliasDraft({ ...aliasDraft, [uid]: e.target.value })}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addAlias(uid, aliasDraft[uid] ?? ''); } }}
+                          placeholder="加别名，如 老王"
+                        />
+                        <button className="btn-ghost !py-1 !px-2 text-[11px]" disabled={!(aliasDraft[uid] ?? '').trim()} onClick={() => addAlias(uid, aliasDraft[uid] ?? '')}>加</button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          className="input !py-1 !text-sm flex-1"
+                          value={selected.addresses?.[uid] ?? ''}
+                          onChange={(e) => setAddress(uid, e.target.value)}
+                          placeholder="称呼（如 老爸，优先于主昵称）"
+                        />
+                        <label
+                          className={`text-[10px] px-1.5 py-0.5 rounded-lg cursor-pointer shrink-0 ${selected.addressLocalOnly?.[uid] ? 'bg-amber-300/50 text-amber-700' : 'bg-ink-900/5 text-ink-800/40'}`}
+                          title="勾选后这个称呼只在本群生效，不跨群同步，也不会被其他群覆盖"
+                        >
+                          <input
+                            type="checkbox"
+                            className="hidden"
+                            checked={!!selected.addressLocalOnly?.[uid]}
+                            onChange={() => toggleLocalOnly(uid)}
+                          />
+                          仅本群
+                        </label>
+                      </div>
                     </div>
-                    <input
-                      className="input !py-1 !text-sm"
-                      value={nick}
-                      onChange={(e) => setNickname(uid, e.target.value)}
-                      placeholder="昵称（用于认人）"
-                    />
-                    <input
-                      className="input !py-1 !text-sm"
-                      value={selected.addresses?.[uid] ?? ''}
-                      onChange={(e) => setAddress(uid, e.target.value)}
-                      placeholder="称呼（如 老爸，优先于昵称）"
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
+
+            {/* 待确认的别名建议 */}
+            {selected.pendingAliases && selected.pendingAliases.length > 0 && (
+              <div className="glass rounded-2xl p-5">
+                <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="sparkles" /> 待确认的别名建议</h3>
+                <p className="text-xs text-ink-800/60 mb-3">
+                  整理群聊时模型发现有人被用不同于显示名的方式称呼（如「老王」）。请确认绑定到谁——<b>只有你确认后才会生效</b>，避免把外号认错人。
+                </p>
+                <div className="space-y-2">
+                  {selected.pendingAliases.map((a) => {
+                    const suggestedUid = a.likelyName
+                      ? Object.entries(selected.nicknames).find(([, n]) => n === a.likelyName)?.[0]
+                      : undefined;
+                    const chosen = pendingBind[a.name] ?? suggestedUid ?? '';
+                    return (
+                      <div key={a.name} className="rounded-2xl bg-white/60 border border-amber-300/40 p-3 flex flex-wrap items-center gap-2">
+                        <span className="chip bg-amber-300/40 text-amber-700">{a.name}</span>
+                        {a.likelyName && <span className="text-[11px] text-ink-800/50">模型推测指的是「{a.likelyName}」</span>}
+                        {a.evidence && <span className="text-[11px] text-ink-800/40 italic truncate max-w-xs" title={a.evidence}>证据：{a.evidence}</span>}
+                        <div className="flex-1" />
+                        <select
+                          className="input !py-1 !text-xs w-auto"
+                          value={chosen}
+                          onChange={(e) => setPendingBind({ ...pendingBind, [a.name]: e.target.value })}
+                        >
+                          <option value="">— 绑定到谁？—</option>
+                          {Object.entries(selected.nicknames).map(([uid, n]) => (
+                            <option key={uid} value={uid}>{n}（{uid.slice(0, 8)}…）</option>
+                          ))}
+                        </select>
+                        <button className="btn-ghost !py-1 !px-2 text-[11px] text-sky2-600" disabled={!chosen} onClick={() => confirmPending(a.name)}>确认</button>
+                        <button className="btn-ghost !py-1 !px-2 text-[11px] text-ink-800/40" onClick={() => ignorePending(a.name)}>忽略</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>

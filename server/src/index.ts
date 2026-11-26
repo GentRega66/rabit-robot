@@ -13,6 +13,8 @@ import { logger } from './logger.js';
 import { compilePersona } from './persona-compiler.js';
 import { normalizePersona } from './persona.js';
 import { discoverModels, chat, embed } from './llm-provider.js';
+import { synthesize } from './tts.js';
+import { usageReport, type UsageRange } from './usage.js';
 import { GitSyncer } from './sync.js';
 
 const app = express();
@@ -67,6 +69,7 @@ app.post('/api/config', async (req, res) => {
     if (incoming.qq.appSecret?.includes('●')) incoming.qq.appSecret = config.qq.appSecret;
     if (incoming.dsh.secret?.includes('●')) incoming.dsh.secret = config.dsh.secret;
     if (incoming.sync?.token?.includes('●')) incoming.sync.token = config.sync?.token ?? '';
+    if (incoming.tts?.fish?.apiKey?.includes('●')) incoming.tts.fish.apiKey = config.tts.fish.apiKey;
 
     config = incoming;
     saveConfig(config);
@@ -77,6 +80,94 @@ app.post('/api/config', async (req, res) => {
     console.error('[config:POST] ❌ error:', err.message);
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+// ---------- TTS 试听：用前端当前（未保存）的音色设置合成一句 ----------
+app.post('/api/tts/preview', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const text = String(body.text ?? '').trim() || '你好呀，今天也要开心哦~';
+    const tts = {
+      ...config.tts,
+      maxChars: 300,
+      engine: body.engine === 'fish' || body.engine === 'mimo' ? body.engine : config.tts.engine,
+      fish: {
+        apiKey: String(body.fish?.apiKey ?? config.tts.fish.apiKey),
+        voiceId: String(body.fish?.voiceId ?? config.tts.fish.voiceId),
+        model: String(body.fish?.model ?? config.tts.fish.model),
+      },
+      edge: {
+        voice: String(body.edge?.voice ?? config.tts.edge.voice),
+        rate: String(body.edge?.rate ?? config.tts.edge.rate),
+        pitch: String(body.edge?.pitch ?? config.tts.edge.pitch),
+        volume: String(body.edge?.volume ?? config.tts.edge.volume),
+      },
+      provider: {
+        providerId: String(body.provider?.providerId ?? config.tts.provider.providerId),
+        modelId: String(body.provider?.modelId ?? config.tts.provider.modelId),
+        voice: String(body.provider?.voice ?? config.tts.provider.voice),
+        style: String(body.provider?.style ?? config.tts.provider.style),
+        sampleFile: String(body.provider?.sampleFile ?? config.tts.provider.sampleFile),
+      },
+    };
+    const audio = await synthesize(text, tts, config.providers);
+    if (!audio) {
+      return res.status(502).json({ ok: false, error: '合成失败，请检查所选 Provider 或稍后重试' });
+    }
+    res.setHeader('Content-Type', audio.mime);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(audio.data);
+  } catch (err: any) {
+    console.error('[tts:preview] ❌', err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ---------- TTS 声音复刻：参考音频上传 / 播放 ----------
+const TTS_DIR = path.join(DATA_DIR, 'tts');
+
+app.post(
+  '/api/tts/sample',
+  express.raw({ type: ['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'application/octet-stream'], limit: '7mb' }),
+  async (req, res) => {
+    try {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buf.length) return res.status(400).json({ ok: false, error: '音频为空' });
+
+      const isMp3 = buf.subarray(0, 3).toString() === 'ID3'
+        || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0);
+      const isWav = buf.subarray(0, 4).toString() === 'RIFF';
+      if (!isMp3 && !isWav) {
+        return res.status(400).json({ ok: false, error: '只支持 mp3 / wav 音频' });
+      }
+
+      const fileName = isWav ? 'voice-sample.wav' : 'voice-sample.mp3';
+      fs.mkdirSync(TTS_DIR, { recursive: true });
+      // 清掉旧格式，避免配置还指向旧文件
+      for (const f of fs.readdirSync(TTS_DIR)) {
+        if (f.startsWith('voice-sample.')) fs.rmSync(path.join(TTS_DIR, f), { force: true });
+      }
+      fs.writeFileSync(path.join(TTS_DIR, fileName), buf);
+
+      config.tts.provider.sampleFile = fileName;
+      saveConfig(config);
+      await engine.reloadConfig(config);
+      console.log(`[tts:sample] ✅ ${fileName} ${(buf.length / 1024).toFixed(0)}KB`);
+      res.json({ ok: true, file: fileName, size: buf.length });
+    } catch (err: any) {
+      console.error('[tts:sample] ❌', err.message);
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  },
+);
+
+app.get('/api/tts/sample', (req, res) => {
+  const name = path.basename(config.tts.provider.sampleFile || '');
+  const p = name ? path.join(TTS_DIR, name) : '';
+  if (!p || !fs.existsSync(p)) return res.status(404).json({ ok: false, error: '还没有上传参考音频' });
+  res.setHeader('Content-Type', /\.wav$/i.test(name) ? 'audio/wav' : 'audio/mpeg');
+  res.setHeader('Cache-Control', 'no-store');
+  fs.createReadStream(p).pipe(res);
 });
 
 // ---------- Provider 管理 ----------
@@ -155,6 +246,13 @@ app.get('/api/logs', (_req, res) => {
 /** 首页统计：今日 @ 次数 / 回复条数（落盘，重启与跨天都准确） */
 app.get('/api/stats', (_req, res) => {
   res.json(engine.stats.snapshot());
+});
+
+/** Token 用量：按 Provider + 模型 + 用途分桶，绝不跨模型合并 */
+app.get('/api/usage', (req, res) => {
+  const raw = String(req.query.range ?? 'today');
+  const range: UsageRange = raw === '7d' || raw === '30d' || raw === 'all' ? raw : 'today';
+  res.json(usageReport(range));
 });
 
 app.post('/api/compile-persona', (req, res) => {
@@ -257,8 +355,37 @@ app.get('/api/groups/:guildId', (req, res) => {
 
 app.put('/api/groups/:guildId', (req, res) => {
   try {
-    const updated = engine.groupStore.update(req.params.guildId, req.body ?? {});
-    res.json({ ok: true, data: updated });
+    const gid = req.params.guildId;
+    const before = engine.groupStore.get(gid);
+    const body = req.body ?? {};
+    engine.groupStore.update(gid, body);
+
+    // 称呼：本次改动广播到所有包含该成员的群，保证「在 A 群叫 AA，B 群也叫 AA」
+    const oldAddr = (before?.addresses ?? {}) as Record<string, string>;
+    const newAddr = (body.addresses ?? {}) as Record<string, string>;
+    const oldLocal = (before?.addressLocalOnly ?? {}) as Record<string, boolean>;
+    const newLocal = (body.addressLocalOnly ?? {}) as Record<string, boolean>;
+    for (const uid of new Set([...Object.keys(oldAddr), ...Object.keys(newAddr)])) {
+      const a = (newAddr[uid] ?? '').trim();
+      const b = (oldAddr[uid] ?? '').trim();
+      const local = !!newLocal[uid];
+      const localChanged = !!oldLocal[uid] !== local;
+      // 「仅本群」时不下发；取消勾选后恢复广播，把当前称呼推给其他群
+      if ((a !== b || localChanged) && !local) {
+        engine.groupStore.setAddressGlobal(uid, a, gid);
+      }
+    }
+    // 别名：手动新增的别名同样跨群累积
+    const oldAlias = (before?.aliases ?? {}) as Record<string, string[]>;
+    const newAlias = (body.aliases ?? {}) as Record<string, string[]>;
+    for (const uid of Object.keys(newAlias)) {
+      const prev = oldAlias[uid] ?? [];
+      for (const a of newAlias[uid] ?? []) {
+        if (!prev.includes(a)) engine.groupStore.addAliasEverywhere(uid, a);
+      }
+    }
+
+    res.json({ ok: true, data: engine.groupStore.get(gid) });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -283,6 +410,42 @@ app.post('/api/groups/:guildId/digest', async (req, res) => {
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
   }
+});
+
+// 机器人在该群内的实时状态：全量消息开关 / 是否管理员 / 主动推送授权（排障用）
+app.get('/api/groups/:guildId/state', async (req, res) => {
+  try {
+    const state = await engine.getGroupState(req.params.guildId);
+    res.json({ ok: true, data: state });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: String(err?.message ?? err) });
+  }
+});
+
+// 从 QQ 拉取群成员列表，批量刷新昵称/别名（需开放平台「获取群成员信息」权限，未开通会返回 ok:false）
+app.post('/api/groups/:guildId/sync-members', async (req, res) => {
+  try {
+    const r = await engine.syncGroupMembers(req.params.guildId);
+    res.json({ ...r, data: engine.groupStore.get(req.params.guildId) });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 确认一条别名建议：把它绑定到指定 userId 的别名表
+app.post('/api/groups/:guildId/pending-aliases/confirm', (req, res) => {
+  const { name, userId } = req.body ?? {};
+  const p = engine.groupStore.confirmPendingAlias(req.params.guildId, String(name ?? ''), String(userId ?? ''));
+  if (!p) return res.status(400).json({ ok: false, error: '缺少 name / userId，或群不存在' });
+  res.json({ ok: true, data: p });
+});
+
+// 忽略一条别名建议：仅从待确认列表移除
+app.post('/api/groups/:guildId/pending-aliases/ignore', (req, res) => {
+  const { name } = req.body ?? {};
+  const p = engine.groupStore.ignorePendingAlias(req.params.guildId, String(name ?? ''));
+  if (!p) return res.status(404).json({ ok: false, error: '未找到该群' });
+  res.json({ ok: true, data: p });
 });
 
 // ---------- 内心生活：日记 / 自我进化 / 核心记忆 ----------
@@ -603,6 +766,23 @@ app.post('/api/sync/pull', async (req, res) => {
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message, logs: [] });
   }
+});
+
+// ---------- 素材库：本地图片 + 查看接口 ----------
+// 配置了 media.publicBaseUrl 时，下载到本地的表情包会通过 /media 暴露给 QQ 拉取
+app.use('/media', express.static(path.join(DATA_DIR, 'media'), { maxAge: '7d' }));
+
+app.get('/api/media', (_req, res) => {
+  const items = engine.mediaLibrary.list().map((x) => ({
+    id: x.id,
+    description: x.description,
+    groupId: x.groupId,
+    senderName: x.senderName,
+    createdAt: x.createdAt,
+    useCount: x.useCount,
+    local: !!x.localFile,
+  }));
+  res.json({ ok: true, data: items });
 });
 
 // ---------- 静态前端（打包 / 生产模式） ----------

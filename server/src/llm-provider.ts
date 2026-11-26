@@ -11,6 +11,71 @@
 import OpenAI from 'openai';
 import type { DiscoveredModel, LLMProvider, ProviderProtocol } from './types.js';
 import { logger } from './logger.js';
+import { recordUsage, type UsageKind } from './usage.js';
+
+/** 上游返回的 token 数（统一成 input/output/total） */
+interface UsageNumbers {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+interface RawCall {
+  text: string;
+  usage: UsageNumbers | null;
+}
+
+function n(v: unknown): number {
+  const x = Number(v);
+  return Number.isFinite(x) && x > 0 ? Math.round(x) : 0;
+}
+
+function makeUsage(input: unknown, output: unknown, total?: unknown): UsageNumbers | null {
+  const i = n(input);
+  const o = n(output);
+  const t = n(total) || i + o;
+  if (!i && !o && !t) return null;
+  return { inputTokens: i, outputTokens: o, totalTokens: t };
+}
+
+/** OpenAI chat/completions 与 responses 的 usage 字段兼容 */
+function usageOpenAI(u: any): UsageNumbers | null {
+  if (!u || typeof u !== 'object') return null;
+  return makeUsage(u.prompt_tokens ?? u.input_tokens, u.completion_tokens ?? u.output_tokens, u.total_tokens);
+}
+
+function usageAnthropic(u: any): UsageNumbers | null {
+  if (!u || typeof u !== 'object') return null;
+  const input = n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens);
+  return makeUsage(input, u.output_tokens);
+}
+
+function usageGemini(u: any): UsageNumbers | null {
+  if (!u || typeof u !== 'object') return null;
+  return makeUsage(u.promptTokenCount, u.candidatesTokenCount, u.totalTokenCount);
+}
+
+/** 把一次调用记到「Provider + 模型 + 用途」桶里，不同模型永不混算 */
+function record(p: LLMProvider, model: string, kind: UsageKind, usage: UsageNumbers | null, extra?: {
+  requests?: number;
+  missingUsage?: number;
+  chars?: number;
+}) {
+  recordUsage({
+    providerId: p.id,
+    providerName: p.name,
+    protocol: p.protocol,
+    model,
+    kind,
+    inputTokens: usage?.inputTokens ?? 0,
+    outputTokens: usage?.outputTokens ?? 0,
+    totalTokens: usage?.totalTokens ?? 0,
+    requests: extra?.requests,
+    usageReturned: !!usage,
+    missingUsage: extra?.missingUsage,
+    chars: extra?.chars,
+  });
+}
 
 // ============ 协议到 discover endpoint 的映射 ============
 function discoverUrl(protocol: ProviderProtocol, baseUrl: string): string {
@@ -138,15 +203,21 @@ export interface ChatOptions {
 }
 
 export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
+  let r: RawCall;
   switch (p.protocol) {
     case 'openai-chat':
     case 'openai-response':
-      return chatOpenAI(p, opts);
+      r = await chatOpenAI(p, opts);
+      break;
     case 'anthropic-messages':
-      return chatAnthropic(p, opts);
+      r = await chatAnthropic(p, opts);
+      break;
     case 'gemini-generate':
-      return chatGemini(p, opts);
+      r = await chatGemini(p, opts);
+      break;
   }
+  record(p, opts.model, 'chat', r.usage);
+  return r.text;
 }
 
 // ============ 识图（多模态）：把图片喂给视觉模型，拿回一段文字描述 ============
@@ -159,16 +230,23 @@ export interface VisionOptions {
 }
 
 export async function visionChat(p: LLMProvider, opts: VisionOptions): Promise<string> {
+  let r: RawCall;
   switch (p.protocol) {
     case 'openai-chat':
-      return visionOpenAI(p, opts, false);
+      r = await visionOpenAI(p, opts, false);
+      break;
     case 'openai-response':
-      return visionOpenAI(p, opts, true);
+      r = await visionOpenAI(p, opts, true);
+      break;
     case 'anthropic-messages':
-      return visionAnthropic(p, opts);
+      r = await visionAnthropic(p, opts);
+      break;
     case 'gemini-generate':
-      return visionGemini(p, opts);
+      r = await visionGemini(p, opts);
+      break;
   }
+  record(p, opts.model, 'vision', r.usage);
+  return r.text;
 }
 
 function splitDataUrl(dataUrl: string): { mime: string; data: string } {
@@ -176,7 +254,7 @@ function splitDataUrl(dataUrl: string): { mime: string; data: string } {
   return m ? { mime: m[1], data: m[2] } : { mime: 'image/jpeg', data: dataUrl };
 }
 
-async function visionOpenAI(p: LLMProvider, opts: VisionOptions, responsesApi: boolean): Promise<string> {
+async function visionOpenAI(p: LLMProvider, opts: VisionOptions, responsesApi: boolean): Promise<RawCall> {
   const base = p.baseUrl.replace(/\/+$/, '');
   const body = responsesApi
     ? {
@@ -213,13 +291,13 @@ async function visionOpenAI(p: LLMProvider, opts: VisionOptions, responsesApi: b
     throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-  if (responsesApi) {
-    return (json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '').trim();
-  }
-  return (json?.choices?.[0]?.message?.content ?? '').trim();
+  const text = responsesApi
+    ? (json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '').trim()
+    : (json?.choices?.[0]?.message?.content ?? '').trim();
+  return { text, usage: usageOpenAI(json?.usage) };
 }
 
-async function visionAnthropic(p: LLMProvider, opts: VisionOptions): Promise<string> {
+async function visionAnthropic(p: LLMProvider, opts: VisionOptions): Promise<RawCall> {
   const content: any[] = [{ type: 'text', text: opts.prompt }];
   for (const url of opts.dataUrls) {
     const { mime, data } = splitDataUrl(url);
@@ -239,10 +317,13 @@ async function visionAnthropic(p: LLMProvider, opts: VisionOptions): Promise<str
     throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-  return (json?.content?.map((b: any) => b.text ?? '').join('') ?? '').trim();
+  return {
+    text: (json?.content?.map((b: any) => b.text ?? '').join('') ?? '').trim(),
+    usage: usageAnthropic(json?.usage),
+  };
 }
 
-async function visionGemini(p: LLMProvider, opts: VisionOptions): Promise<string> {
+async function visionGemini(p: LLMProvider, opts: VisionOptions): Promise<RawCall> {
   const parts: any[] = [{ text: opts.prompt }];
   for (const url of opts.dataUrls) {
     const { mime, data } = splitDataUrl(url);
@@ -264,7 +345,10 @@ async function visionGemini(p: LLMProvider, opts: VisionOptions): Promise<string
     throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-  return (json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('') ?? '').trim();
+  return {
+    text: (json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('') ?? '').trim(),
+    usage: usageGemini(json?.usageMetadata),
+  };
 }
 
 // ============ 带工具调用的 chat（仅 openai-chat 协议） ============
@@ -294,6 +378,23 @@ export async function chatWithTools(
   };
   const messages: any[] = opts.messages.map((m) => ({ role: m.role, content: m.content }));
 
+  // 工具调用可能连续发多轮，把每轮 usage 累加后按一次「对话」记录
+  let requests = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let usageRounds = 0;
+  const finish = (text: string) => {
+    record(
+      p,
+      opts.model,
+      'chat',
+      usageRounds ? { inputTokens, outputTokens, totalTokens: totalTokens || inputTokens + outputTokens } : null,
+      { requests, missingUsage: requests - usageRounds },
+    );
+    return text;
+  };
+
   for (let round = 0; round < 3; round++) {
     const body: any = {
       model: opts.model,
@@ -308,18 +409,26 @@ export async function chatWithTools(
       tool_choice: 'auto',
     };
 
+    requests++;
     const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
       throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
     }
     const json: any = await resp.json();
+    const u = usageOpenAI(json?.usage);
+    if (u) {
+      usageRounds++;
+      inputTokens += u.inputTokens;
+      outputTokens += u.outputTokens;
+      totalTokens += u.totalTokens;
+    }
     const message = json?.choices?.[0]?.message;
-    if (!message) return '';
+    if (!message) return finish('');
 
     const calls = message.tool_calls;
     if (!Array.isArray(calls) || calls.length === 0) {
-      return (message.content ?? '').trim();
+      return finish((message.content ?? '').trim());
     }
 
     messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: calls });
@@ -342,11 +451,11 @@ export async function chatWithTools(
     }
   }
   logger.warn('[llm-provider] 工具调用轮数超过上限，返回空回复');
-  return '';
+  return finish('');
 }
 
 // ----- OpenAI-compatible（含 deepseek / 中转站） -----
-async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<string> {
+async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
   const body: any = {
     model: opts.model,
     messages: opts.messages,
@@ -368,15 +477,14 @@ async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<string> {
     throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-
-  if (p.protocol === 'openai-response') {
-    return json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '';
-  }
-  return json?.choices?.[0]?.message?.content?.trim() ?? '';
+  const text = p.protocol === 'openai-response'
+    ? (json?.output_text ?? json?.output?.[0]?.content?.[0]?.text ?? '')
+    : (json?.choices?.[0]?.message?.content?.trim() ?? '');
+  return { text, usage: usageOpenAI(json?.usage) };
 }
 
 // ----- Anthropic -----
-async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<string> {
+async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
   const body: any = {
     model: opts.model,
     max_tokens: opts.max_tokens ?? 512,
@@ -398,11 +506,14 @@ async function chatAnthropic(p: LLMProvider, opts: ChatOptions): Promise<string>
     throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-  return json?.content?.map((b: any) => b.text).join('') ?? '';
+  return {
+    text: json?.content?.map((b: any) => b.text).join('') ?? '',
+    usage: usageAnthropic(json?.usage),
+  };
 }
 
 // ----- Gemini -----
-async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<string> {
+async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
   const url = `${p.baseUrl.replace(/\/+$/, '')}/v1beta/models/${opts.model}:generateContent?key=${encodeURIComponent(p.apiKey)}`;
 
   const systemMsgs = opts.messages.filter((m) => m.role === 'system').map((m) => asText(m.content)).join('\n');
@@ -425,7 +536,10 @@ async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<string> {
     throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
   }
   const json: any = await resp.json();
-  return json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('')?.trim() ?? '';
+  return {
+    text: json?.candidates?.[0]?.content?.parts?.map((x: any) => x.text).join('')?.trim() ?? '',
+    usage: usageGemini(json?.usageMetadata),
+  };
 }
 
 // ============ embeddings（目前只有 OpenAI 协议支持 discover 后的 embedding model 选择） ============
@@ -445,6 +559,8 @@ export async function embed(p: LLMProvider, model: string, input: string | strin
     throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
   }
   const json: any = await resp.json();
+  // embedding 的 usage 通常只有 prompt_tokens，没有输出 token
+  record(p, model, 'embedding', usageOpenAI(json?.usage));
   if (Array.isArray(input)) return json.data.map((d: any) => d.embedding);
   return [json.data[0].embedding];
 }

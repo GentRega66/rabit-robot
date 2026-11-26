@@ -11,6 +11,20 @@ import type { MoodStore } from './mood.js';
 import { describeImages, imageToDataUrl } from './vision.js';
 import type { InnerLife } from './inner-life.js';
 import type { KnowledgeBase } from './knowledge.js';
+import type { MediaLibrary } from './media-library.js';
+
+/**
+ * 跨群召回时默认拦截的敏感词（财务 / 健康 / 情感 / 身份等隐私话题）。
+ * 只拦截「来自其他群」的记忆，本群内的记忆不受影响。
+ */
+const SENSITIVE_WORDS = [
+  '密码', '验证码', '身份证', '证件号', '银行卡', '手机号', '住址', '家庭住址',
+  '工资', '薪资', '收入', '存款', '欠款', '借钱', '贷款', '债务', '报销',
+  '离职', '辞职', '辞退', '开除', '裁员', '跳槽',
+  '生病', '住院', '手术', '病史', '体检', '抑郁', '焦虑', '看医生', '吃药',
+  '分手', '离婚', '出轨', '表白', '暗恋',
+  '去世', '葬礼', '事故', '官司', '报警', '投诉',
+];
 
 /**
  * 本地 LLM 适配器：直接把消息发给当前激活的 Provider（多协议自适应）
@@ -27,6 +41,7 @@ export class LocalLLMAdapter implements ChatAdapter {
     private mood?: MoodStore,
     private inner?: InnerLife,
     private knowledge?: KnowledgeBase,
+    private media?: MediaLibrary,
   ) {}
 
   private getActiveLLM(): { provider: LLMProvider; modelId: string } | null {
@@ -90,22 +105,95 @@ export class LocalLLMAdapter implements ChatAdapter {
 
     // ===== 1. 人格 =====
     const persona = profile?.personaOverride ?? normalizePersona(this.config.persona as any);
-    let systemPrompt = compilePersona(persona);
+    let systemPrompt = compilePersona(persona, { media: this.config.media.enabled });
 
     // ===== 2. 群配置 =====
     const groupBlock = key ? this.groupStore?.compilePromptSection(key) ?? '' : '';
     if (groupBlock) systemPrompt = `${systemPrompt}\n\n${groupBlock}`;
 
+    // ===== 2.5 图片 / 表情包能力 =====
+    // 关闭时明确禁止输出图片标记；开启时给出群内素材候选，由模型自己判断要不要发。
+    const mediaCfg = this.config.media;
+    if (!mediaCfg.enabled) {
+      systemPrompt += `\n\n# 媒体能力\n当前不支持发送图片或表情包，不要输出任何图片、表情包或 [img:] / [sticker:] 标记。`;
+    } else if (mediaCfg.stickers && this.media) {
+      const cands = this.media.suggest(msg.content, mediaCfg, 4);
+      if (cands.length) {
+        const lines = cands.map((c) => `- ${c.id}：${c.description}`).join('\n');
+        systemPrompt +=
+          `\n\n# 可用表情包素材\n` +
+          `下面是群里出现过的图。是否发、发哪张由你自己判断：只有和当前情绪/场景确实贴切时才发，` +
+          `拿不准就不发，不要为了发图而发。要发时在正文里写 \`[sticker:ID]\`（一条最多一张），不要把 ID 念出来。\n\n${lines}`;
+      }
+    }
+
+    // ===== 2.6 语音能力 =====
+    // 不写清楚的话，模型会凭“我是个文字机器人”的常识说自己发不了语音
+    if (this.config.tts?.enabled) {
+      systemPrompt += `\n\n# 语音能力
+你可以发语音：被 @ 或私聊时，系统会把你的回复自动转成语音补发；对方明确要语音时会优先发。
+不要说“发不了语音”“只能打字”之类的话，也不要解释语音是怎么合成的。
+对方要语音时，用两三句口语化的短句正常回复即可，系统会自动处理。`;
+    }
+
     // ===== 3. Mem0 召回 =====
     let mem0Block = '';
     if (this.mem0?.enabled) {
       try {
-        const recallScope: { userId?: string; agentId?: string } = isGroupChat
-          ? { agentId: key }
-          : { userId: msg.userId };
-        const memories = await this.mem0.search(msg.content, recallScope);
+        // 记忆按「人」对齐：既查本群上下文，也查这个人在其他群说过的内容。
+        // scope 配置决定查哪些范围：all=两者都查，user-only=只查人，group-only=只查群。
+        const mode = this.config.mem0.scope;
+        const scopes: { userId?: string; agentId?: string }[] = [];
+        if (mode !== 'user-only' && isGroupChat && key) scopes.push({ agentId: key });
+        if (mode !== 'group-only' && msg.userId) scopes.push({ userId: msg.userId });
+        if (!scopes.length) scopes.push(isGroupChat ? { agentId: key } : { userId: msg.userId });
+
+        // 额外做一次「全局内容召回」：当聊天里提到某个人或某段经历时，
+        // 相关记忆可能挂在别的群、甚至历史上没归属到具体人（user_id 为空），
+        // 只按「人」查会永远漏掉。全局结果只保留内容高度相关的前几条。
+        // 关键词兜底：提到具体名字（如 piaji）时，语义检索基本命中不到，
+        // 直接从全量记忆里做原文匹配
+        const lists = await Promise.all(scopes.map((s) => this.mem0!.search(msg.content, s)));
+        const related = await this.mem0!.keywordSearch(msg.content, 3);
+        const globalIds = new Set(related.map((x) => x.id));
+        // 同一条记忆可能多次命中，按 id 去重，保留分数更高的
+        const merged = new Map<string, (typeof lists)[number][number]>();
+        for (const list of [...lists, related]) {
+          for (const x of list) {
+            const prev = merged.get(x.id);
+            if (!prev || (x.score ?? 0) > (prev.score ?? 0)) merged.set(x.id, x);
+          }
+        }
+        // 敏感话题不外传：不属于本人/本群、且命中敏感词的记忆直接拦掉
+        const sensCfg = this.config.mem0.crossGroupSensitive;
+        const sensWords = sensCfg?.enabled === false
+          ? []
+          : (sensCfg?.keywords?.length ? sensCfg.keywords : SENSITIVE_WORDS);
+        const isOwn = (m: { user_id?: string | null; agent_id?: string | null }) =>
+          (!!m.user_id && m.user_id === msg.userId) || (!!m.agent_id && m.agent_id === key);
+        let blocked = 0;
+        const kept = [...merged.values()].filter((m) => {
+          if (isOwn(m)) return true;
+          if (sensWords.some((w) => w && m.memory.includes(w))) {
+            blocked++;
+            return false;
+          }
+          // 非本人/本群的记忆：只有内容是全局召回命中的才保留（说明确实相关）
+          return globalIds.has(m.id);
+        });
+
+        const sorted = kept.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+        const ownMem = sorted.filter(isOwn).slice(0, this.config.mem0.topK);
+        const relatedMem = sorted.filter((m) => !isOwn(m)).slice(0, 2);
+        const memories = [...ownMem, ...relatedMem];
         mem0Block = Mem0Client.compileContextBlock(memories);
-        if (memories.length) logger.debug(`[adapter:local] 召回 ${memories.length} 条记忆`);
+        if (memories.length) {
+          logger.debug(
+            `[adapter:local] 召回 ${memories.length} 条记忆（范围 ${scopes.map((s) => (s.agentId ? '群' : '人')).join('+')}` +
+            `${relatedMem.length ? `，含 ${relatedMem.length} 条相关内容` : ''}）`,
+          );
+        }
+        if (blocked) logger.debug(`[adapter:local] 跨群敏感记忆已拦截 ${blocked} 条`);
       } catch (e) {
         logger.warn('[adapter:local] Mem0 召回失败（不影响主流程）', e);
       }

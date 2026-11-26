@@ -109,7 +109,7 @@ export class MoodStore {
     if (aff >= 72 && s.joy >= 60) {
       return { kind: '撒娇', hint: '你现在心情好、跟对方很熟，可以黏人一点、撒个娇，但别过头。' };
     }
-    return { kind: '日常', hint: '你现在心情平稳，正常聊天，别太热情也别端着。' };
+    return { kind: '日常', hint: '你现在心情平稳，按你平时的样子聊天就好。' };
   }
 
   /** 编译成注入 System Prompt 的片段；不传 userId 时不显示好感（用于主动搭话） */

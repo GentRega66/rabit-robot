@@ -98,6 +98,35 @@ const emptyConfig: BotConfig = {
     maxImages: 1,
     prompt: '详细描述这张图片（中文），按顺序说明：1) 画面主体是什么、在做什么；2) 场景或风格；3) 图中所有可见文字，原样抄写，不要漏；4) 如果是表情包，说明它的情绪和梗；5) 如果是截图，说明是什么界面、显示了哪些关键信息。只描述看得见的内容，不要编造，也不要闲聊。',
   },
+  tts: {
+    enabled: true,
+    engine: 'mimo',
+    probability: 0.3,
+    maxPerDay: 20,
+    maxChars: 100,
+    edge: { voice: 'zh-CN-XiaoxiaoNeural', rate: '+0%', pitch: '+0Hz', volume: '+0%' },
+    provider: { providerId: '', modelId: '', voice: 'mimo_default', style: '', sampleFile: '' },
+    fish: { apiKey: '', voiceId: '', model: 's2.1-pro-free' },
+  },
+  media: {
+    enabled: true,
+    stickers: true,
+    maxPerDay: 8,
+    librarySize: 200,
+    urlTtlHours: 24,
+    publicBaseUrl: '',
+    maxPerReply: 2,
+    storage: {
+      type: 'local' as const,
+      endpoint: '',
+      region: '',
+      bucket: '',
+      accessKeyId: '',
+      secretAccessKey: '',
+      cdnBaseUrl: '',
+      keyPrefix: 'bot/media/',
+    },
+  },
   inner: {
     enabled: true,
     diary: true,
@@ -116,7 +145,7 @@ const emptyConfig: BotConfig = {
   sync: { enabled: false, remote: '', branch: 'main', username: '', token: '', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' },
 };
 
-type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'sync' | 'advanced';
+type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'tts' | 'media' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'sync' | 'advanced';
 
 interface DshToolStatus {
   enabled: boolean;
@@ -138,6 +167,8 @@ const TABS: { id: TabId; label: string; icon: IconName; hint: (c: BotConfig) => 
     return `${ae.modelId} · ${ae.dimension} 维`;
   }},
   { id: 'vision',   label: '识图',     icon: 'eye', hint: (c) => (c.vision.enabled ? (c.vision.mode === 'native' ? '图片直传' : (c.vision.modelId || '跟随主模型')) : '未启用') },
+  { id: 'tts',      label: '语音回复', icon: 'bubble', hint: (c) => (c.tts?.enabled ? `${c.tts.engine === 'fish' ? 'Fish Audio' : (c.tts.provider?.modelId || 'MiMo')} · ${Math.round((c.tts.probability ?? 0) * 100)}%` : '未启用') },
+  { id: 'media',    label: '媒体能力', icon: 'eye', hint: (c) => (c.media?.enabled ? (c.media.stickers ? `表情包 ${c.media.maxPerDay}/天` : '仅链接发图') : '未启用') },
   { id: 'persona',  label: '人格',     icon: 'persona', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
   { id: 'mem0',     label: '记忆',     icon: 'memories', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
   { id: 'interact', label: '互动',     icon: 'heart', hint: (c) => `${c.reply?.mode === 'active' ? '活跃' : '潜水'}${c.reply?.mode === 'active' ? '' : ` ${Math.round((c.reply?.probability ?? 0) * 100)}%`} · 情绪${c.mood.enabled ? '开' : '关'} · 主动搭话${c.proactive.enabled ? '开' : '关'}` },
@@ -206,6 +237,25 @@ export default function Config() {
     setCfg((c) => ({ ...c, proactive: { ...c.proactive, [k]: v } }));
   const setVision = <K extends keyof BotConfig['vision']>(k: K, v: BotConfig['vision'][K]) =>
     setCfg((c) => ({ ...c, vision: { ...c.vision, [k]: v } }));
+  const setTts = <K extends keyof BotConfig['tts']>(k: K, v: BotConfig['tts'][K]) =>
+    setCfg((c) => ({ ...c, tts: { ...(c.tts ?? emptyConfig.tts), [k]: v } }));
+  const setTtsEdge = <K extends keyof BotConfig['tts']['edge']>(k: K, v: BotConfig['tts']['edge'][K]) =>
+    setCfg((c) => {
+      const tts = c.tts ?? emptyConfig.tts;
+      return { ...c, tts: { ...tts, edge: { ...(tts.edge ?? emptyConfig.tts.edge), [k]: v } } };
+    });
+  const setTtsProvider = <K extends keyof BotConfig['tts']['provider']>(k: K, v: BotConfig['tts']['provider'][K]) =>
+    setCfg((c) => {
+      const tts = c.tts ?? emptyConfig.tts;
+      return { ...c, tts: { ...tts, provider: { ...(tts.provider ?? emptyConfig.tts.provider), [k]: v } } };
+    });
+  const setTtsFish = <K extends keyof BotConfig['tts']['fish']>(k: K, v: BotConfig['tts']['fish'][K]) =>
+    setCfg((c) => {
+      const tts = c.tts ?? emptyConfig.tts;
+      return { ...c, tts: { ...tts, fish: { ...(tts.fish ?? emptyConfig.tts.fish), [k]: v } } };
+    });
+  const setMedia = <K extends keyof BotConfig['media']>(k: K, v: BotConfig['media'][K]) =>
+    setCfg((c) => ({ ...c, media: { ...c.media, [k]: v } }));
   const setInner = <K extends keyof BotConfig['inner']>(k: K, v: BotConfig['inner'][K]) =>
     setCfg((c) => ({ ...c, inner: { ...c.inner, [k]: v } }));
   const setSync = <K extends keyof BotConfig['sync']>(k: K, v: BotConfig['sync'][K]) =>
@@ -599,6 +649,8 @@ export default function Config() {
           />
         )}
         {active === 'vision' && <VisionTab cfg={cfg} setVision={setVision} />}
+        {active === 'tts' && <TtsTab cfg={cfg} setTts={setTts} setTtsEdge={setTtsEdge} setTtsProvider={setTtsProvider} setTtsFish={setTtsFish} />}
+        {active === 'media' && <MediaTab cfg={cfg} setMedia={setMedia} />}
         {active === 'persona' && (
           <PersonaTab
             cfg={cfg.persona}
@@ -1643,11 +1695,10 @@ function Field({
 }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <div className="text-xs text-ink-800/70 mb-1 flex items-center gap-1">
-        {label}
-        {hint && <span className="text-ink-800/40">· {hint}</span>}
-      </div>
+      <div className="text-xs text-ink-800/70 mb-1 leading-snug">{label}</div>
       {children}
+      {/* 说明放到控件下方，标签保持单行，避免文字换行把输入框挤下去 */}
+      {hint && <div className="text-[11px] text-ink-800/40 mt-1 leading-snug">{hint}</div>}
     </label>
   );
 }
@@ -1837,7 +1888,7 @@ function InteractTab({
         </div>
 
         <div className="mt-4">
-          <Field label="必回关键词" hint="逗号分隔；她在群里被这样叫时一定接话。人设名字「爱弥斯」已自动生效，无需重复填写">
+          <Field label="必回关键词" hint={`逗号分隔；她在群里被这样叫时一定接话。人设名字「${cfg.persona.name || '当前人格'}」已自动生效，无需重复填写`}>
             <KeywordsInput value={r.keywords} onChange={(v) => setReply('keywords', v)} />
           </Field>
         </div>
@@ -2028,6 +2079,645 @@ function InnerConfigTab({
             卸载也不会删除，直接备份这个目录即可迁移。
           </p>
         </div>
+      </Card>
+    </div>
+  );
+}
+
+function MediaTab({
+  cfg, setMedia,
+}: {
+  cfg: BotConfig;
+  setMedia: <K extends keyof BotConfig['media']>(k: K, v: BotConfig['media'][K]) => void;
+}) {
+  const m = cfg.media;
+  const st = m.storage ?? {
+    type: 'local' as const,
+    endpoint: '',
+    region: '',
+    bucket: '',
+    accessKeyId: '',
+    secretAccessKey: '',
+    cdnBaseUrl: '',
+    keyPrefix: 'bot/media/',
+  };
+  const setStorage = <K extends keyof BotConfig['media']['storage']>(
+    k: K,
+    v: BotConfig['media']['storage'][K],
+  ) => setMedia('storage', { ...st, [k]: v });
+  return (
+    <div className="space-y-6">
+      <Card title="媒体能力（图片 / 表情包）" icon="eye">
+        <p className="text-sm text-ink-800/60 mb-4">
+          控制机器人能不能发图、发表情包，以及是否收集群里出现过的图片。识图和生图都比较费 Token，
+          关掉就完全不消耗这部分。
+        </p>
+        <Checkbox label="启用媒体能力" checked={m.enabled} onChange={(x) => setMedia('enabled', x)} />
+        {m.enabled && (
+          <div className="mt-3">
+            <Checkbox
+              label="收集并复用群里的表情包 / 图片"
+              checked={m.stickers}
+              onChange={(x) => setMedia('stickers', x)}
+            />
+            <p className="text-xs text-ink-800/55 mt-1 ml-6">
+              开启后会识别群友发的图片并打标入库，相似场景优先复用，不必重新生成；
+              关闭则只允许模型用现成的图片链接发图。
+            </p>
+          </div>
+        )}
+
+        <div className="grid md:grid-cols-2 gap-4 mt-5">
+          <Field label="每天最多发几张" hint="0-50，防止刷屏">
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={50}
+              value={m.maxPerDay}
+              onChange={(e) => setMedia('maxPerDay', Number(e.target.value))}
+            />
+          </Field>
+          <Field label="单条回复最多发几张" hint="0-4">
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={4}
+              value={m.maxPerReply}
+              onChange={(e) => setMedia('maxPerReply', Number(e.target.value))}
+            />
+          </Field>
+          <Field label="素材库容量" hint="10-2000，超出淘汰最久未用的">
+            <input
+              className="input"
+              type="number"
+              min={10}
+              max={2000}
+              value={m.librarySize}
+              onChange={(e) => setMedia('librarySize', Number(e.target.value))}
+            />
+          </Field>
+          <Field label="图片链接有效期（小时）" hint="QQ 图链会过期，过期后不再复用">
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={720}
+              value={m.urlTtlHours}
+              onChange={(e) => setMedia('urlTtlHours', Number(e.target.value))}
+            />
+          </Field>
+          <Field label="公网地址（可选）" hint="填写后图片会下载到本地并通过 /media 暴露，永不过期">
+            <input
+              className="input"
+              placeholder="https://bot.example.com"
+              value={m.publicBaseUrl}
+              onChange={(e) => setMedia('publicBaseUrl', e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-6 border-t border-sakura-300/40 pt-5">
+          <div className="text-sm font-semibold text-ink-900">图片存储</div>
+          <p className="text-xs text-ink-800/55 mt-1 mb-3">
+            决定收集到的图片放在哪里。QQ 发图要求公网可访问，推荐用对象存储（URL 长期有效、不占本机带宽）。
+          </p>
+          <div className="grid md:grid-cols-3 gap-3">
+            {[
+              {
+                id: 'local' as const,
+                title: '自建公网',
+                desc: '图片存本机 data/media，通过上面的「公网地址」+ /media 暴露。需要公网服务器或内网穿透。',
+              },
+              {
+                id: 's3' as const,
+                title: 'S3 兼容存储',
+                desc: 'R2 / MinIO / AWS S3 / 腾讯云 COS 等，标准 S3 签名上传。',
+              },
+              {
+                id: 'oss' as const,
+                title: '阿里云 OSS',
+                desc: '阿里云对象存储，使用 OSS 原生签名（上传通道待接入）。',
+              },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStorage('type', opt.id)}
+                className={`text-left rounded-2xl border p-4 transition ${
+                  st.type === opt.id
+                    ? 'border-sakura-400 bg-white/90 shadow-soft'
+                    : 'border-sakura-300/40 bg-white/60 hover:bg-white'
+                }`}
+              >
+                <div className="text-sm font-semibold text-ink-900">{opt.title}</div>
+                <div className="text-xs text-ink-800/60 mt-1 leading-relaxed">{opt.desc}</div>
+              </button>
+            ))}
+          </div>
+
+          {st.type !== 'local' && (
+            <>
+              <div className="grid md:grid-cols-2 gap-4 mt-4">
+                <Field
+                  label="Endpoint"
+                  hint={st.type === 'oss' ? '如 https://oss-cn-hangzhou.aliyuncs.com' : '如 https://xxx.r2.cloudflarestorage.com'}
+                >
+                  <input
+                    className="input"
+                    placeholder={st.type === 'oss' ? 'https://oss-cn-hangzhou.aliyuncs.com' : 'https://s3.example.com'}
+                    value={st.endpoint}
+                    onChange={(e) => setStorage('endpoint', e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label="Region"
+                  hint={st.type === 'oss' ? '如 oss-cn-hangzhou' : '如 auto / us-east-1'}
+                >
+                  <input
+                    className="input"
+                    placeholder={st.type === 'oss' ? 'oss-cn-hangzhou' : 'auto'}
+                    value={st.region}
+                    onChange={(e) => setStorage('region', e.target.value)}
+                  />
+                </Field>
+                <Field label="Bucket">
+                  <input
+                    className="input"
+                    value={st.bucket}
+                    onChange={(e) => setStorage('bucket', e.target.value)}
+                  />
+                </Field>
+                <Field label="公开访问域名 / CDN" hint="桶绑定的公网域名，用来拼图片 URL">
+                  <input
+                    className="input"
+                    placeholder="https://cdn.example.com"
+                    value={st.cdnBaseUrl}
+                    onChange={(e) => setStorage('cdnBaseUrl', e.target.value)}
+                  />
+                </Field>
+                <Field label="Access Key ID">
+                  <input
+                    className="input"
+                    value={st.accessKeyId}
+                    onChange={(e) => setStorage('accessKeyId', e.target.value)}
+                  />
+                </Field>
+                <Field label={st.type === 'oss' ? 'AccessKey Secret' : 'Secret Access Key'}>
+                  <input
+                    className="input"
+                    type="password"
+                    value={st.secretAccessKey}
+                    onChange={(e) => setStorage('secretAccessKey', e.target.value)}
+                  />
+                </Field>
+                <Field label="对象键前缀" hint="便于和桶里其他文件区分">
+                  <input
+                    className="input"
+                    value={st.keyPrefix}
+                    onChange={(e) => setStorage('keyPrefix', e.target.value)}
+                  />
+                </Field>
+              </div>
+              <div className="mt-3 text-xs rounded-2xl p-3 border border-sky2-300/50 bg-sky2-100/40 text-sky2-700">
+                ℹ️ 配置项已就位，{st.type === 'oss' ? 'OSS 原生签名' : 'S3'} 上传通道还在接入中。
+                填写后图片会使用「公开访问域名」拼 URL，上传实现补齐后即可自动工作。
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          QQ 群发图只接受公网 URL，本地文件发不出去。不填「公网地址」时复用 QQ 原始图链，
+          超过有效期就不再使用；填了则会在本地备份并通过 <code>/media</code> 提供，可长期复用。
+          {!m.enabled && (
+            <>
+              <br />
+              当前已关闭：机器人不会发送任何图片 / 表情包，也不会收集群里的图片。
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+const MIMO_VOICES = [
+  { id: 'mimo_default', label: 'MiMo 默认 · 中文集群 = 冰糖' },
+  { id: '冰糖', label: '冰糖 · 中文 / 女' },
+  { id: '茉莉', label: '茉莉 · 中文 / 女' },
+  { id: '苏打', label: '苏打 · 中文 / 男' },
+  { id: '白桦', label: '白桦 · 中文 / 男' },
+  { id: 'Mia', label: 'Mia · 英文 / 女' },
+  { id: 'Chloe', label: 'Chloe · 英文 / 女' },
+  { id: 'Milo', label: 'Milo · 英文 / 男' },
+  { id: 'Dean', label: 'Dean · 英文 / 男' },
+];
+
+function TtsTab({
+  cfg, setTts, setTtsEdge, setTtsProvider, setTtsFish,
+}: {
+  cfg: BotConfig;
+  setTts: <K extends keyof BotConfig['tts']>(k: K, v: BotConfig['tts'][K]) => void;
+  setTtsEdge: <K extends keyof BotConfig['tts']['edge']>(k: K, v: BotConfig['tts']['edge'][K]) => void;
+  setTtsProvider: <K extends keyof BotConfig['tts']['provider']>(k: K, v: BotConfig['tts']['provider'][K]) => void;
+  setTtsFish: <K extends keyof BotConfig['tts']['fish']>(k: K, v: BotConfig['tts']['fish'][K]) => void;
+}) {
+  const t = cfg.tts ?? emptyConfig.tts;
+  const edge = t.edge ?? emptyConfig.tts.edge;
+  const sel = t.provider ?? emptyConfig.tts.provider;
+  const fish = t.fish ?? emptyConfig.tts.fish;
+  const provider = cfg.providers.find((p) => p.id === sel.providerId);
+  const isMimoProvider = /mimo|xiaomi/i.test(`${provider?.name ?? ''} ${provider?.baseUrl ?? ''}`)
+    || /^mimo/i.test(sel.modelId);
+  const models = [...(provider?.models ?? [])].sort((a, b) => {
+    const score = (id: string) => (/tts|audio|speech|voice/i.test(id) ? 0 : 1);
+    return score(a.id) - score(b.id);
+  });
+  const useProvider = !!provider && !!sel.modelId;
+
+  const isClone = /voiceclone/i.test(sel.modelId);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [sampleErr, setSampleErr] = useState('');
+
+  const uploadSample = async (file: File) => {
+    setSampleErr('');
+    if (!/\.(mp3|wav)$/i.test(file.name)) {
+      setSampleErr('只支持 mp3 / wav');
+      return;
+    }
+    if (file.size > 7 * 1024 * 1024) {
+      setSampleErr('音频不能超过 7MB');
+      return;
+    }
+    setUploading(true);
+    try {
+      const r = await fetch('/api/tts/sample', {
+        method: 'POST',
+        headers: { 'content-type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setTtsProvider('sampleFile', j.file);
+      // 上传后自动切到声音复刻模型，避免传了样本却还在用内置音色
+      if (!/voiceclone/i.test(sel.modelId)) {
+        const cloneModel = models.find((m) => /voiceclone/i.test(m.id));
+        if (cloneModel) setTtsProvider('modelId', cloneModel.id);
+        else setSampleErr('已上传，但当前 Provider 没有 voiceclone 模型，请先去「模型设置」发现模型');
+      }
+    } catch (e: any) {
+      setSampleErr(String(e?.message ?? e));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const playSample = () => {
+    setSampleErr('');
+    void new Audio(`/api/tts/sample?t=${Date.now()}`).play()
+      .catch((e) => setSampleErr(String(e?.message ?? e)));
+  };
+
+  const [previewText, setPreviewText] = useState('你好呀，今天也要开心哦~');
+  const [previewing, setPreviewing] = useState(false);
+  const [previewErr, setPreviewErr] = useState('');
+
+  const preview = async () => {
+    setPreviewing(true);
+    setPreviewErr('');
+    try {
+      const r = await fetch('/api/tts/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: previewText, engine: t.engine, edge, provider: sel, fish }),
+      });
+      if (!r.ok) {
+        let msg = `HTTP ${r.status}`;
+        try { msg = (await r.json())?.error ?? msg; } catch { /* 非 JSON 响应 */ }
+        throw new Error(msg);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e: any) {
+      setPreviewErr(String(e?.message ?? e));
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Card title="语音回复（TTS）" icon="bubble">
+        <p className="text-sm text-ink-800/60 mb-4">
+          被 @ 或私聊时，按概率把回复再念一遍发给对方。文字照常先发，语音合成失败只影响这一条语音，
+          不会影响正常聊天。主引擎二选一：MiMo 上传音频复刻，或 Fish Audio 自己填 Key 和音色 ID；
+          两者都没配好时自动回退 Edge。
+        </p>
+        <Checkbox label="启用语音回复" checked={t.enabled} onChange={(x) => setTts('enabled', x)} />
+
+        {t.enabled && (
+          <>
+            <div className="grid md:grid-cols-3 gap-4 mt-5">
+              <Field label="触发概率（%）" hint="只对 @ / 私聊生效，0 = 从不发">
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round((t.probability ?? 0) * 100)}
+                  onChange={(e) => setTts('probability', Math.min(1, Math.max(0, Number(e.target.value) / 100)))}
+                />
+              </Field>
+              <Field label="每天最多几条语音" hint="0-100，防刷屏">
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={t.maxPerDay}
+                  onChange={(e) => setTts('maxPerDay', Number(e.target.value))}
+                />
+              </Field>
+              <Field label="超过多少字不念" hint="太长只发文字，避免语音拖很久">
+                <input
+                  className="input"
+                  type="number"
+                  min={10}
+                  max={500}
+                  value={t.maxChars}
+                  onChange={(e) => setTts('maxChars', Number(e.target.value))}
+                />
+              </Field>
+            </div>
+
+            <div className="mt-5">
+              <div className="text-xs text-ink-800/70 mb-1">合成引擎（二选一）</div>
+              <div className="flex flex-wrap gap-2">
+                {([
+                  { id: 'mimo' as const, label: 'MiMo 声音复刻（上传音频）' },
+                  { id: 'fish' as const, label: 'Fish Audio（Key + 音色 ID）' },
+                ]).map((x) => (
+                  <button
+                    key={x.id}
+                    type="button"
+                    onClick={() => setTts('engine', x.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs border transition ${
+                      t.engine === x.id
+                        ? 'bg-sakura-400 text-white border-sakura-400'
+                        : 'bg-white/60 text-ink-800/60 border-sakura-300/40 hover:bg-white'
+                    }`}
+                  >
+                    {x.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-5 rounded-2xl border border-sakura-300/40 bg-cream-100/40 p-4">
+              <div className="text-sm font-semibold text-ink-900">试听</div>
+              <p className="text-xs text-ink-800/55 mt-1">
+                用当前设置合成一句（不用先保存）；优先用上面选的模型，没选或失败就用 Edge。
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 mt-3">
+                <input
+                  className="input flex-1"
+                  value={previewText}
+                  maxLength={200}
+                  onChange={(e) => setPreviewText(e.target.value)}
+                  placeholder="输入试听文本"
+                />
+                <button
+                  type="button"
+                  className="btn-primary disabled:opacity-60"
+                  disabled={previewing || !previewText.trim()}
+                  onClick={preview}
+                >
+                  {previewing ? '合成中…' : '▶ 试听'}
+                </button>
+              </div>
+              {previewErr && <div className="text-xs text-red-500 mt-2">试听失败：{previewErr}</div>}
+            </div>
+
+            {t.engine === 'mimo' && (
+            <div className="mt-6 border-t border-sakura-300/40 pt-5">
+              <div className="text-sm font-semibold text-ink-900">MiMo 声音复刻（模型来自「模型设置」）</div>
+              <p className="text-xs text-ink-800/55 mt-1 mb-3">
+                只在这里选择 Provider 和模型；API 地址、Key、模型列表都在「模型设置」里维护。
+                留空或调用失败时自动用下面的 Edge TTS 兜底。
+              </p>
+              <div className="grid md:grid-cols-2 gap-4">
+                <Field label="Provider">
+                  <select
+                    className="input"
+                    value={sel.providerId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      const p = cfg.providers.find((x) => x.id === id);
+                      const first = p?.models.find((m) => /tts|audio|speech|voice/i.test(m.id)) ?? p?.models[0];
+                      setTtsProvider('providerId', id);
+                      setTtsProvider('modelId', id ? first?.id ?? '' : '');
+                    }}
+                  >
+                    <option value="">不使用（走 Edge）</option>
+                    {cfg.providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}{p.apiKey ? '' : '（未配置 Key）'}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="模型" hint="做声音复刻请选 mimo-v2.5-tts-voiceclone">
+                  <select
+                    className="input"
+                    value={sel.modelId}
+                    disabled={!provider}
+                    onChange={(e) => setTtsProvider('modelId', e.target.value)}
+                  >
+                    <option value="">{provider ? '请选择模型' : '先选 Provider'}</option>
+                    {models.map((m) => (
+                      <option key={m.id} value={m.id}>{m.id}</option>
+                    ))}
+                  </select>
+                </Field>
+                {!isClone && (
+                  <Field
+                    label="音色"
+                    hint={isMimoProvider ? '官方预置 9 个音色，默认 mimo_default（中文集群 = 冰糖）' : '填服务商提供的音色 ID'}
+                  >
+                    {isMimoProvider ? (
+                      <select
+                        className="input"
+                        value={sel.voice}
+                        onChange={(e) => setTtsProvider('voice', e.target.value)}
+                      >
+                        {!MIMO_VOICES.some((v) => v.id === sel.voice) && (
+                          <option value={sel.voice}>{sel.voice || '未选择'}</option>
+                        )}
+                        {MIMO_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>{v.label}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        className="input"
+                        value={sel.voice}
+                        onChange={(e) => setTtsProvider('voice', e.target.value)}
+                        placeholder="服务商音色 ID"
+                      />
+                    )}
+                  </Field>
+                )}
+                <Field label="风格 / 语气（可选）" hint="如「用温柔撒娇的语气说」，部分模型支持">
+                  <input
+                    className="input"
+                    value={sel.style}
+                    onChange={(e) => setTtsProvider('style', e.target.value)}
+                    placeholder="用温柔撒娇的语气说"
+                  />
+                </Field>
+                <div className="md:col-span-2">
+                    <Field label="参考音频（声音复刻）" hint="10-30 秒干净人声，mp3 / wav，≤7MB；上传后自动切换到 voiceclone 模型">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={fileRef}
+                          type="file"
+                          accept=".mp3,.wav,audio/mpeg,audio/wav"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void uploadSample(f);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          disabled={uploading}
+                          onClick={() => fileRef.current?.click()}
+                        >
+                          {uploading ? '上传中…' : sel.sampleFile ? '重新上传' : '上传参考音频'}
+                        </button>
+                        {sel.sampleFile && (
+                          <button type="button" className="btn-ghost" onClick={playSample}>▶ 试听样本</button>
+                        )}
+                        <span className="text-[11px] text-ink-800/50 truncate">
+                          {sel.sampleFile || '未上传'}
+                        </span>
+                      </div>
+                      {sampleErr && <div className="text-xs text-red-500 mt-1">{sampleErr}</div>}
+                    </Field>
+                </div>
+              </div>
+              {provider && !models.length && (
+                <p className="text-xs text-ink-800/55 mt-2">
+                  这个 Provider 还没有模型列表，先去「模型设置」点一次发现模型。
+                </p>
+              )}
+            </div>
+            )}
+
+            {t.engine === 'fish' && (
+            <div className="mt-6 border-t border-sakura-300/40 pt-5">
+              <div className="text-sm font-semibold text-ink-900">Fish Audio</div>
+              <p className="text-xs text-ink-800/55 mt-1 mb-3">
+                在 fish.audio 克隆好音色后，把 API Key 和音色 ID 填进来。音色只需创建一次，
+                后续请求只传 ID；模型固定用免费的 s2.1-pro-free。未配置或调用失败时回退 Edge。
+              </p>
+              <div className="grid md:grid-cols-2 gap-4">
+                <Field label="API Key" hint="fish.audio → 设置 → API Keys">
+                  <SecretInput
+                    value={fish.apiKey}
+                    onChange={(v) => setTtsFish('apiKey', v)}
+                    placeholder="fish-..."
+                  />
+                </Field>
+                <Field label="音色 ID" hint="音色页 URL 里那串 32 位 ID（reference_id）">
+                  <input
+                    className="input"
+                    value={fish.voiceId}
+                    onChange={(e) => setTtsFish('voiceId', e.target.value)}
+                    placeholder="020ffcdd01c94d97a171abbddcdb7f17"
+                  />
+                </Field>
+              </div>
+            </div>
+            )}
+
+            <div className="mt-6 border-t border-sakura-300/40 pt-5">
+              <div className="text-sm font-semibold text-ink-900">Edge TTS（免费兜底）</div>
+              <p className="text-xs text-ink-800/55 mt-1 mb-3">
+                微软 Edge 的在线朗读服务，不需要 Key。主引擎未配置或调用失败时自动使用。
+              </p>
+              <div className="grid md:grid-cols-2 gap-4">
+                <Field label="音色" hint="可填任意微软语音 ShortName">
+                  <input
+                    className="input"
+                    list="tts-edge-voices"
+                    value={edge.voice}
+                    onChange={(e) => setTtsEdge('voice', e.target.value)}
+                  />
+                  <datalist id="tts-edge-voices">
+                    <option value="zh-CN-XiaoxiaoNeural">晓晓 · 女 · 温柔自然</option>
+                    <option value="zh-CN-XiaoyiNeural">晓伊 · 女 · 活泼</option>
+                    <option value="zh-CN-YunxiNeural">云希 · 男 · young</option>
+                    <option value="zh-CN-YunjianNeural">云健 · 男 · 沉稳</option>
+                    <option value="zh-CN-YunyangNeural">云扬 · 男 · 播音</option>
+                    <option value="zh-CN-liaoning-XiaobeiNeural">小北 · 女 · 东北话</option>
+                    <option value="zh-CN-shaanxi-XiaoniNeural">小妮 · 女 · 陕西话</option>
+                    <option value="zh-TW-HsiaoChenNeural">晓臻 · 女 · 台湾腔</option>
+                  </datalist>
+                </Field>
+                <Field label="语速" hint="如 +10% 更快、-10% 更慢">
+                  <input
+                    className="input"
+                    value={edge.rate}
+                    onChange={(e) => setTtsEdge('rate', e.target.value)}
+                  />
+                </Field>
+                <Field label="音调" hint="如 +5Hz 更高、-5Hz 更低">
+                  <input
+                    className="input"
+                    value={edge.pitch}
+                    onChange={(e) => setTtsEdge('pitch', e.target.value)}
+                  />
+                </Field>
+                <Field label="音量" hint="如 +10% 更响、-10% 更轻">
+                  <input
+                    className="input"
+                    value={edge.volume}
+                    onChange={(e) => setTtsEdge('volume', e.target.value)}
+                  />
+                </Field>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+              当前生效引擎：
+              <b>
+                {t.engine === 'fish'
+                  ? (fish.apiKey && fish.voiceId
+                    ? `Fish Audio · ${fish.voiceId}`
+                    : 'Fish Audio（未配置，先用 Edge）')
+                  : (useProvider
+                    ? `${provider?.name} · ${sel.modelId}${isClone
+                      ? (sel.sampleFile ? ' · 声音复刻' : ' · 未上传参考音频')
+                      : ` · ${sel.voice || '默认音色'}`}`
+                    : 'MiMo（未选模型，先用 Edge）')}
+              </b>
+              {t.engine === 'mimo' && !!sel.providerId && !sel.modelId && '（还没选模型，先用 Edge）'}
+              {t.engine === 'mimo' && provider && !provider.apiKey && '（该 Provider 没有 Key，先用 Edge）'}
+              <br />
+              语音以 mp3 直接上传到 QQ，不需要公网地址；单条超过 5MB 会被 QQ 拒绝，正常短句不会。
+            </div>
+          </>
+        )}
       </Card>
     </div>
   );

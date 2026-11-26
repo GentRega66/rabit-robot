@@ -65,6 +65,8 @@ export interface ChatMessage {
   images?: ChatImage[];
   timestamp: number;
   atBot: boolean;         // 是否 @机器人（主动触发）
+  /** 消息里 @ 到的真实用户（已过滤机器人）：id -> 此刻显示的名字，用于自动收集别名 */
+  mentions?: Array<{ id: string; name: string }>;
   raw?: unknown;
 }
 
@@ -78,6 +80,10 @@ export interface BotReply {
   channelId: string;
   content: string;
   replyMessageId?: string;
+  /** 是否为私聊（C2C）：发送时走 /v2/users 接口，而不是群/频道 */
+  dm?: boolean;
+  /** 本条回复是否额外发一条语音（由 engine 按「被叫 + 概率」决定） */
+  voice?: boolean;
 }
 
 /** 会话键：QQ 群用 group_openid，频道用 guild/channel */
@@ -158,17 +164,47 @@ export interface Persona {
 }
 
 // ================== 群聊管理 ==================
+/** LLM 从聊天抽取的别名建议，必须人工确认才会写入 aliases（避免把可变展示名误当成同一人） */
+export interface PendingAlias {
+  /** 抽到的称呼，如 "老王" */
+  name: string;
+  /** 模型推测该人当前的名字（用于辅助匹配到某个 userId，可能为空需手动选） */
+  likelyName?: string;
+  /** 证据原文片段 */
+  evidence: string;
+  at: number;
+}
+
 export interface GroupProfile {
   guildId: string;
+  /** group=群聊/频道，dm=一对一私聊。老数据没有该字段，按 group 处理 */
+  kind?: 'group' | 'dm';
   name: string;
   impression: string;
   jargon: Record<string, string>;
   /** 本群常聊的知识库标签（如「边狱公司」），检索时会优先命中这些话题 */
   topics?: string[];
-  /** userId -> 群里看到的昵称，仅用于认人（听别人提到谁时用） */
+  /** userId -> 群里看到的主昵称，用于认人（听别人提到谁时用）。未锁定时会自动跟随 QQ 最新昵称更新 */
   nicknames: Record<string, string>;
   /** userId -> 对他的称呼，优先级高于昵称（比如"老爸"） */
   addresses?: Record<string, string>;
+  /** userId -> 称呼是否「仅本群」：true 时不参与跨群广播，也不会被其他群覆盖 */
+  addressLocalOnly?: Record<string, boolean>;
+  /** userId -> 是否已手动锁定主昵称：锁定后自动跟随不再覆盖（控制台手填即锁定） */
+  nicknameLocked?: Record<string, boolean>;
+  /** userId -> 这个人所有被见过的称呼（主昵称 + 别人@他时显示的名字 + 手填别名），用于模型把别名对上号 */
+  aliases?: Record<string, string[]>;
+  /** LLM 从聊天里抽到的非正式别名建议（如"老王"），需人工确认后才进 aliases，绝不自动合并身份 */
+  pendingAliases?: PendingAlias[];
+  /** 从 QQ「群基本信息」接口拉到的官方资料（自动填充群名、分类、标签、人数） */
+  groupInfo?: {
+    name: string;
+    memo: string;
+    classText: string;
+    tags: string[];
+    memberNum: number;
+    updatedAt: number;
+  };
   /** 自动整理的群资料（LLM 周期性生成；手填的 impression/jargon 优先） */
   auto?: {
     impression: string;
@@ -185,11 +221,68 @@ export interface GroupProfile {
 }
 
 // ================== 记忆（Mem0 本地 · SQLite 持久化） ==================
+/**
+ * 图片存储方式。
+ * local：图片放在本服务，靠 publicBaseUrl 暴露（需要公网入口）
+ * s3：S3 兼容对象存储（Cloudflare R2 / MinIO / AWS S3 / 腾讯云 COS 的 S3 兼容模式等）
+ * oss：阿里云 OSS（原生签名，需单独适配上传通道）
+ */
+export interface MediaStorageConfig {
+  type: 'local' | 's3' | 'oss';
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  /** 桶的公开访问域名或 CDN 地址（例：https://cdn.example.com） */
+  cdnBaseUrl: string;
+  /** 对象键前缀，便于和桶里其他文件区分（例：bot/media/） */
+  keyPrefix: string;
+}
+
+export interface MediaConfig {
+  /** 总开关：关闭后不发送任何图片/表情包，也不收集 */
+  enabled: boolean;
+  /** 收集并复用群里出现过的表情包/图片 */
+  stickers: boolean;
+  /** 每天最多主动发图次数，防刷屏 */
+  maxPerDay: number;
+  /** 表情包库容量上限 */
+  librarySize: number;
+  /** 图片链接有效期（QQ 图片 URL 会过期），过期的不再复用 */
+  urlTtlHours: number;
+  /** 可选：公网地址（如 https://bot.example.com）。配置后图片会下载到本地并通过 /media 暴露，永不过期 */
+  publicBaseUrl: string;
+  /** 单条回复最多发几张图 */
+  maxPerReply: number;
+  /** 图片存储（对象存储或自建公网） */
+  storage: MediaStorageConfig;
+}
+
+export interface MediaItem {
+  id: string;
+  /** 原始图片地址（QQ 的 URL 有时效） */
+  url: string;
+  /** 本地备份文件名（下载成功时才有） */
+  localFile?: string;
+  /** 识图生成的描述，用于相似场景匹配 */
+  description: string;
+  /** 检索标签（从描述里提炼的关键词） */
+  tags: string[];
+  groupId?: string;
+  senderName?: string;
+  createdAt: number;
+  lastUsedAt?: number;
+  useCount: number;
+}
+
 export interface Mem0Config {
   enabled: boolean;
   topK: number;
   autoStore: boolean;
   scope: 'all' | 'user-only' | 'group-only';
+  /** 跨群召回过滤：来自其他群且命中敏感词的记忆不外传 */
+  crossGroupSensitive?: { enabled: boolean; keywords: string[] };
 }
 
 // ================== 情绪 & 主动搭话 ==================
@@ -214,6 +307,49 @@ export interface ProactiveConfig {
   probability: number;
   /** 每天最多主动搭话次数（按会话） */
   maxPerDay: number;
+}
+
+// ================== 语音合成（TTS） ==================
+export interface TtsConfig {
+  /** 总开关：关闭后完全不合成、不发语音 */
+  enabled: boolean;
+  /** 主引擎二选一：mimo = 上传音频复刻；fish = Fish Audio 持久音色 */
+  engine: 'mimo' | 'fish';
+  /** 被 @ / 私聊时转语音的概率 0-1 */
+  probability: number;
+  /** 每天最多发几条语音，防刷屏 */
+  maxPerDay: number;
+  /** 超过多少字的回复不转语音 */
+  maxChars: number;
+  /** Edge TTS 兜底配置 */
+  edge: {
+    /** 微软语音 ShortName */
+    voice: string;
+    /** 语速，如 +10% / -10% */
+    rate: string;
+    /** 音调，如 +5Hz / -5Hz */
+    pitch: string;
+    /** 音量，如 +10% / -10% */
+    volume: string;
+  };
+  /** 优先使用的 Provider 模型（留空则走 Edge）；地址和 Key 统一由「模型设置」管理 */
+  provider: {
+    providerId: string;
+    modelId: string;
+    /** 该模型对应的音色（如 MiMo 的 mimo_default） */
+    voice: string;
+    /** 风格 / 语气（可选），如「用温柔撒娇的语气说」 */
+    style: string;
+    /** 声音复刻（voiceclone）用的参考音频文件名，存在 data/tts 下 */
+    sampleFile: string;
+  };
+  /** Fish Audio：用户自己配置 Key 和持久音色 ID */
+  fish: {
+    apiKey: string;
+    /** 音色页 URL 里的 reference_id */
+    voiceId: string;
+    model: string;
+  };
 }
 
 // ================== 识图 ==================
@@ -341,6 +477,9 @@ export interface BotConfig {
   knowledge: KnowledgeConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
+  tts: TtsConfig;
+  /** 图片 / 表情包能力（关闭则完全不发图、不收集） */
+  media: MediaConfig;
   inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };

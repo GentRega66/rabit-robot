@@ -1,6 +1,8 @@
 # 🐰 Rabbit Robot
 
-一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话和插件系统。
+一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话、语音回复和插件系统。
+
+当前版本：**0.2.0**（见 [VERSION](./VERSION)）
 
 - 🐧 QQ 群 / 频道机器人（官方 WebSocket 网关）
 - 🧠 长期记忆（Mem0 + 本地 SQLite，可整体搬迁）
@@ -8,6 +10,12 @@
 - 💗 情绪状态机（按人好感、五档情绪、随时间衰减）
 - 🫧 主动搭话（群安静太久时自己开口）
 - 👥 群聊管理（群印象、群黑话、昵称/称呼映射、暂停）
+- 🖼 识图 + 表情包素材库（视觉模型转述或图片直传，自动收集群里的图）
+- 🔊 语音回复（MiMo 声音复刻 / Fish Audio 持久音色，Edge TTS 免费兜底）
+- 📚 知识库（文档切片、标签/别名、向量与关键词混合召回）
+- ⏰ 定时任务（聊天里建提醒，到点主动发到群里或私聊）
+- 📊 Token 用量（按 Provider、模型、用途分开统计，互不混算）
+- 🔄 私有仓库同步（数据 push / pull 到自己的 Gitee / Git 仓库）
 - 🧩 插件系统（内置 / 外部插件 / DeepSeek Harness 工具插件）
 - 🎨 自绘 SVG 二次元图标 + 粉蓝主题控制台，保存即热重载
 
@@ -68,14 +76,20 @@ npm run dev:client   # 只启动前端
 | 标签页 | 填什么 |
 | --- | --- |
 | **运行模式** | 一般选「本地 LLM」；已有 DSH 服务可切「DSH 转发」 |
-| **QQ** | AppID、AppSecret；测试环境可开沙盒 |
-| **LLM** | 添加 Provider（Base URL、协议、API Key），获取/填写模型，选激活模型 |
-| **人设** | 角色名、性格、说话风格、称呼与关系、示例对话 |
+| **QQ 凭据** | AppID、AppSecret；测试环境可开沙盒 |
+| **模型设置** | 添加 Provider（Base URL、协议、API Key），获取/填写模型，选激活模型 |
+| **Embedding** | 记忆/知识库使用的向量模型；不配则知识库降级关键词检索 |
+| **识图** | 视觉模型：`caption` 先转述再发，或 `native` 原图直传主模型 |
+| **语音回复** | TTS 引擎（MiMo / Fish Audio）、触发概率、音色/音调/语速、参考音频上传与试听 |
+| **媒体能力** | 表情包收集/复用、每日上限、公网地址与对象存储 |
+| **人格** | 角色名、性格、说话风格、称呼与关系、示例对话 |
 | **记忆** | 开启 Mem0，选择 embedding 模型 |
 | **互动** | 接话判定（潜水/活跃、概率、必回关键词）、情绪状态机、主动搭话 |
 | **内心** | 日记、自我进化草稿、核心记忆 |
-| **DSH** | 仅 DSH 转发模式需要 |
+| **DSH 转发** | 仅 DSH 转发模式需要 |
 | **插件** | 启用内置/外部插件、挂载 DSH 工具插件 |
+| **同步仓库** | 配置远程仓库、分支、Token、自动 push 间隔 |
+| **高级** | 监听端口等 |
 
 点「保存」即热重载，不需要重启；QQ 网关会重新连接，日志里出现 `机器人在线 ✨` 就成功了。
 
@@ -95,7 +109,7 @@ server:
 qq:
   appId: "你的 AppID"
   appSecret: "你的 AppSecret"
-  sandbox: false          # 测试环境可开
+  sandbox: false
 
 mode: local               # local | dsh
 
@@ -103,7 +117,7 @@ providers:                # 可配置多个 Provider
   - id: deepseek
     name: DeepSeek
     baseUrl: https://api.deepseek.com
-    protocol: openai-chat
+    protocol: openai-chat    # openai-chat | openai-response | anthropic-messages | gemini-generate
     apiKey: sk-xxx
     models:
       - id: deepseek-chat
@@ -113,12 +127,12 @@ activeLLM:
   providerId: deepseek
   modelId: deepseek-chat
 
-activeEmbedder:           # Mem0 需要；不填会尝试用 activeLLM 同 Provider
+activeEmbedder:           # 记忆 / 知识库向量；不填则知识库降级关键词
   providerId: zhipu
   modelId: embedding-3
   dimension: 2048
 
-persona:                  # 人设，详见控制台「人设」页
+persona:                  # 人设，完整字段见控制台「人格」页
   name: 爱弥斯
   ...
 
@@ -133,8 +147,8 @@ mood:
 
 reply:                    # 接话判定（没被 @ 时是否插话）
   mode: diving            # diving=潜水（默认）| active=每条都让模型判断
-  probability: 0.08       # 潜水模式下，普通消息进入模型判定的概率
-  keywords: []            # 提到这些词必回；人设名字自动生效，无需重复填
+  probability: 0.08
+  keywords: []            # 提到这些词必回；人设名字自动生效
 
 proactive:
   enabled: true
@@ -146,6 +160,65 @@ proactive:
   probability: 0.25
   maxPerDay: 3
 
+vision:                   # 识图（视觉 token 较贵，默认关闭）
+  enabled: false
+  mode: caption           # caption=先转述 | native=原图直传主模型
+  providerId: ""
+  modelId: ""
+  maxImages: 1
+  prompt: "详细描述这张图片（中文）……"
+
+tts:                      # 语音回复
+  enabled: true
+  engine: mimo            # mimo | fish
+  probability: 0.3        # 被叫时转语音的概率
+  maxPerDay: 20
+  maxChars: 100           # 超过多少字只发文字
+  edge:                   # 免费兜底
+    voice: zh-CN-XiaoxiaoNeural
+    rate: "+0%"
+    pitch: "+0Hz"
+    volume: "+0%"
+  provider:               # 从「模型设置」的 Provider 里选；留空走 Edge
+    providerId: ""
+    modelId: ""
+    voice: mimo_default
+    style: ""
+    sampleFile: ""
+  fish:                   # engine=fish 时使用
+    apiKey: ""
+    voiceId: ""
+    model: s2.1-pro-free
+
+media:                    # 表情包 / 图片
+  enabled: true
+  stickers: true
+  maxPerDay: 6
+  librarySize: 200
+  urlTtlHours: 24
+  publicBaseUrl: ""       # 配置后图片下载到本地，通过 /media 暴露
+  maxPerReply: 1
+  storage:
+    type: local           # local | s3 | oss
+
+knowledge:
+  enabled: true
+  topK: 4
+  maxChars: 600
+
+inner:
+  enabled: true
+  diary: true
+  evolution: true
+  coreMemory: true
+  subconscious: true
+  modelId: ""             # 留空 = 跟主模型
+  maxCoreMemories: 200
+
+dsh:
+  endpoint: ""
+  secret: ""
+
 plugins:
   dir: ./plugins
   enable: [echo, help, weather]
@@ -154,6 +227,14 @@ dshPlugins:               # DeepSeek Harness 工具插件
   enabled: false
   dir: ./dsh-plugins
   packages: []
+
+sync:                     # 私有仓库同步（数据备份）
+  enabled: false
+  remote: git@gitee.com:you/your-private-repo.git
+  branch: main
+  token: ""               # HTTPS 远端使用
+  autoPush: false
+  pushIntervalMinutes: 60
 ```
 
 ---
@@ -231,7 +312,57 @@ export const plugin = {
 export default plugin;
 ```
 
-### 4.7 DeepSeek Harness 工具插件
+### 4.7 识图与表情包素材
+
+- **识图**默认关闭。`caption` 模式先用视觉模型把图片转成文字描述，再交给主模型；`native` 模式把原图直接发给支持多模态的主模型，识别更准，但要求主模型是 `openai-chat` 协议。
+- **媒体能力**开启后，机器人会收集群里出现过的图片/表情包；需要发图时由模型自己判断，并通过 `[sticker:ID]` 标记发出。
+- 素材库有每日发送上限和容量上限，避免刷屏；QQ 图片链接会过期，配置 `media.publicBaseUrl` 后会把图片下载到本地，通过 `/media` 长期托管。
+- 支持本地 / S3 / OSS 三种存储配置。识图关闭时，表情包仍可收集，但缺少语义描述，匹配效果会差一些。
+
+### 4.8 语音回复（TTS）
+
+语音引擎二选一：
+
+| 引擎 | 特点 |
+| --- | --- |
+| **MiMo** | 从「模型设置」里选 Provider 和 TTS 模型；`mimo-v2.5-tts-voiceclone` 支持上传 10–30 秒参考音频做声音复刻，样本只上传一次，之后每次合成自动携带 |
+| **Fish Audio** | 在 Fish Audio 侧克隆好音色，这里只填 API Key 和音色 ID（`reference_id`），请求只传 ID，不重传音频 |
+
+- 两者都不可用时自动回退 **Edge TTS**（免费、无需 Key）。
+- 触发条件：被 @、私聊、或群里叫到人设名字/关键词；默认 30% 概率。对方明确说「发语音 / 用语音说 / 说给我听」时会跳过概率直接发。
+- 语音合成成功时**只发语音，不再重复发文字**；合成或发送失败才回退文字。超过 `maxChars` 的回复直接发文字，避免语音只念一半。
+- 配置页支持音色、语速、音调、音量、风格提示，以及「试听」；MiMo 参考音频也在同一页上传和试听。
+- 群里发语音需要 QQ 群富媒体上传权限；失败时日志会出现 `[tts]` / `[QQ] 语音发送失败`，不影响正常文字回复。
+
+### 4.9 知识库
+
+- 「知识库」页可以新增、编辑、删除文档，按标签管理，并维护实体别名。
+- 文档会自动切片；配置了 Embedding 模型时用向量检索，否则自动降级为关键词检索。
+- 回复时按群话题和消息里的实体召回相关片段，注入条数 / 单片段长度由 `knowledge.topK`、`knowledge.maxChars` 控制。
+- 页面支持按标签、语义搜索，并显示当前是向量模式还是关键词模式。
+
+### 4.10 定时任务
+
+- 可以在聊天里让机器人建提醒，也可以在「定时任务」页手动创建。
+- 支持一次性、每天、工作日、周末重复；目标可以是当前群、指定群或私聊用户。
+- 到点由后端调度主动发送，页面上可以启停、删除、立即测试。
+- 群里的主动消息需要 QQ 开放平台的「主动消息」权限，否则会返回权限错误。
+
+### 4.11 Token 用量
+
+- 新增「用量」页，按 **Provider + 模型 + 用途** 分桶统计，不同模型即使同名也不会合并。
+- 用途分为：对话、识图、向量、语音。语音按字符单独统计；MiMo 如果返回 usage，也会记在该模型下。
+- 支持今日 / 近 7 天 / 近 30 天 / 全部，展示总量、输入/输出、请求次数、每日趋势和每个模型的明细。
+- 上游没有返回 usage 的调用会标记「未返回」，不会用字数估算 Token。
+- 数据落在 `server/data/usage.json`，重启不丢；统计从 0.2.0 开始记录，历史调用不会补记。
+
+### 4.12 私有仓库同步
+
+- 「配置 → 同步仓库」可以配置 Gitee / Git 远程地址、分支和 Token，把群配置、记忆等数据 push 到自己的私有仓库，也可以 pull 回来。
+- 支持手动 push / pull 和定时自动 push；Token 在界面和日志里都会打码。
+- `server/config.local.yaml` 含密钥，默认不会提交；`server/data/` 默认被忽略，同步前请确认仓库是私有的。
+
+### 4.13 DeepSeek Harness 工具插件
 
 可以把 DSH 市场的 **tool 型插件**挂载给机器人，让模型在聊天中自动调用工具：
 
@@ -253,10 +384,13 @@ export default plugin;
 | 页面 | 用途 |
 | --- | --- |
 | **仪表盘** | 运行模式、模型、插件数、今日 @消息、最近日志 |
-| **群聊** | 群印象、黑话、昵称/称呼、暂停、自动整理归档 |
-| **记忆** | 查看 / 语义搜索 / 分页 / 删除 Mem0 记忆 |
+| **用量** | Token 用量、每日趋势、按 Provider / 模型 / 用途分项统计 |
+| **聊天管理** | 群印象、黑话、昵称/称呼、暂停、自动整理归档 |
+| **记忆管理** | 查看 / 语义搜索 / 分页 / 删除 Mem0 记忆 |
+| **知识库** | 文档增删改、标签/别名、向量或关键词检索 |
+| **定时任务** | 创建、启停、测试一次性/重复提醒 |
 | **内心** | 日记（带锁）、自我进化草稿、核心记忆 |
-| **配置** | 运行模式、QQ、模型、识图、人格、记忆、互动、内心、DSH、插件、高级 |
+| **配置** | 运行模式、凭据、模型、Embedding、识图、语音、媒体、人格、记忆、互动、内心、DSH、插件、同步、高级 |
 | **插件中心** | 插件启停、添加外部插件、DSH 工具插件、开发指南 |
 | **日志** | WebSocket 实时日志、级别过滤、自动滚动 |
 
@@ -287,6 +421,18 @@ export default plugin;
 **Q：主动搭话发不出去，日志报 40034105？**
 
 - 那是「主动消息」权限未开通，属于 QQ 平台权限，不是代码问题。
+
+**Q：语音回复发不出来，只有文字？**
+
+- 先看「配置 → 语音回复」是否开启；MiMo 复刻要选 `voiceclone` 模型并上传参考音频，Fish Audio 要填 Key 和音色 ID。
+- 语音只在被 @、私聊或叫到关键词时触发；默认 30% 概率，明确说「用语音说」会直接发。每日条数超限也会停。
+- 群里发语音需要 QQ 群富媒体上传权限；失败时日志会有 `[tts]` 或 `[QQ] 语音发送失败`，会自动回退文字。
+
+**Q：用量页没有数据？**
+
+- 统计从 0.2.0 开始记录，之前的调用不会补记；换到「全部」再刷新看看。
+- 上游没有返回 `usage` 时，页面会标「未返回」，不会用字数估算 Token。
+- 语音合成按字符单独统计；MiMo 返回 usage 时才会显示对应的 Token。
 
 **Q：Windows 下 `npm install` 报 `EEXIST ... node_modules\@new-bot\...`？**
 
@@ -394,7 +540,14 @@ rabbit-robot/
 │   │   ├── qq-client.ts        # QQ 网关 / 发送消息
 │   │   ├── qq-adapter.ts       # 事件解析（@、昵称、引用）
 │   │   ├── adapters.ts         # 本地 LLM / DSH 适配器
-│   │   ├── llm-provider.ts     # 多协议模型调用 + 工具调用
+│   │   ├── llm-provider.ts     # 多协议模型调用 + usage 采集 + 工具调用
+│   │   ├── tts.ts              # 语音合成（MiMo / Fish / Edge）
+│   │   ├── usage.ts            # Token 用量统计
+│   │   ├── vision.ts           # 识图（转述 / 原图直传）
+│   │   ├── media-library.ts    # 表情包 / 图片素材库
+│   │   ├── knowledge.ts        # 知识库切片与召回
+│   │   ├── reminders.ts        # 定时任务调度
+│   │   ├── sync.ts             # 私有仓库 push / pull
 │   │   ├── persona-compiler.ts # 人设 → System Prompt
 │   │   ├── mood.ts             # 情绪状态机
 │   │   ├── proactive.ts        # 主动搭话
@@ -407,20 +560,32 @@ rabbit-robot/
 │   │   ├── plugin-manager.ts   # 插件加载
 │   │   └── plugins/            # 内置插件
 │   ├── scripts/                # 迁移 / 验证脚本
-│   ├── data/                   # 记忆、情绪、群配置、统计（运行时生成）
+│   ├── data/                   # 记忆、情绪、群配置、统计、用量（运行时生成）
 │   └── config.local.yaml       # 本地配置（不入库）
 ├── client/
 │   └── src/
-│       ├── components/NavIcon.tsx  # 自绘 SVG 图标（24×24，35 个）
-│       └── pages/                  # 仪表盘/群聊/记忆/内心/配置/插件/日志
+│       ├── components/NavIcon.tsx  # 自绘 SVG 图标（24×24）
+│       └── pages/                  # 仪表盘/用量/群聊/记忆/知识库/定时/内心/配置/插件/日志
 ├── plugins/                    # 外部插件
 ├── vendor/dsh-tools-shim/      # DSH 工具定义兼容层
+├── VERSION                     # 当前版本号
 └── README.md
 ```
 
 ---
 
-## 10. 许可
+## 10. 版本
+
+当前版本 **0.2.0**，版本号记录在根目录 [VERSION](./VERSION)。
+
+| 版本 | 日期 | 主要内容 |
+| --- | --- | --- |
+| 0.2.0 | 2026-11-26 | 语音回复（MiMo 复刻 / Fish Audio / Edge 兜底）、Token 用量页、识图与表情包素材库、知识库、定时任务、私有仓库同步、配置页分组优化 |
+| 0.1.0 | 2026-11-24 | 首个公开版本：QQ 机器人、Mem0 记忆、情绪/主动搭话、群聊管理、插件系统、Web 控制台 |
+
+更早的细节见 Git 提交历史。
+
+## 11. 许可
 
 本项目使用 **木兰宽松许可证，第 2 版（Mulan PSL v2）**，详见 [LICENSE](./LICENSE)。
 

@@ -46,9 +46,15 @@ export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona
 
   if (gate.mode === 'active') return { action: 'decide', reason: 'mode:active' };
 
-  const p = Math.min(1, Math.max(0, gate.probability ?? 0));
-  if (Math.random() < p) return { action: 'decide', reason: `lottery:${p}` };
-  return { action: 'skip', reason: `lottery-miss:${p}` };
+  let p = Math.min(1, Math.max(0, gate.probability ?? 0));
+  // 外向性高的人格在潜水模式下也更愿意搭话（最多 ×1.5），内向的更安静（最低 ×0.6）
+  const ext = persona?.traits?.extroversion;
+  if (typeof ext === 'number') {
+    const factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
+    p = Math.min(1, p * factor);
+  }
+  if (Math.random() < p) return { action: 'decide', reason: `lottery:${p.toFixed(2)}` };
+  return { action: 'skip', reason: `lottery-miss:${p.toFixed(2)}` };
 }
 
 // ========== 第一层：硬跳过（零成本） ==========
@@ -71,25 +77,47 @@ function hardSkip(content: string): ShouldReplyResult | null {
 
 // ========== 第二层：LLM 判定（极简 prompt，1 token 输出） ==========
 
-const DECIDE_SYSTEM_PROMPT = `你是群里的常驻成员「{{persona_name}}」，一直在看大家聊天。
+/** 外向性（1-10）→ 默认接话倾向：分数越高越主动参与对话 */
+function extroversionBias(ext: number): string {
+  if (ext >= 7) {
+    return '**你性格外向活泼，是群里的活跃分子**：看到大家聊天就会忍不住想接一句、抛个梗、反问一句把天聊下去。' +
+      '**默认倾向 REPLY**——只要话头递到嘴边、没有明显不该插嘴的理由，就顺口接一句，不要一直潜水。';
+  }
+  if (ext <= 4) {
+    return '**你偏内向安静**：群里大多时候潜水看大家聊。' +
+      '**默认不接**，只在有人叫你、话题你特别想接、或确实冷场需要你救场时才 REPLY。';
+  }
+  return '你在群里不算特别话多，但也不闷。**默认先看看**，有人叫你或话头明显递给你时 REPLY，其余 SKIP。';
+}
+
+/** 接话判定的 system prompt：默认倾向由人格外向性决定，但"别刷屏/别插嘴私密对话"对所有人都成立 */
+function buildDecideSystemPrompt(persona?: Persona): string {
+  const name = persona?.name ?? '机器人';
+  const ext = persona?.traits?.extroversion ?? 5;
+  const role = persona?.relationship?.groupRole?.trim();
+  return `你是群里的常驻成员「${name}」${role ? `，群里的角色是「${role}」` : ''}，一直在看大家聊天。
 
 判断：这条消息，你要不要顺口接一句？
 
-**默认不接**：你只是群里的普通成员，不是每条消息的客服。没人叫你、话题跟你无关时，安静看着就好。
+${extroversionBias(ext)}
 
-**只有这些情况才 REPLY**：
+**这些情况 REPLY**：
 - 有人叫你的名字、昵称，或明显在跟你说话
-- 话题正好是你熟悉/喜欢的领域，而且你有具体想说的
-- 有人在向你提问，或气氛冷场且你确实能自然接一句
+- 有人在向你提问
+- 话题正好是你熟悉/喜欢/想聊的，你有具体的话想说
+- 气氛冷场，你能自然接一句把场子暖起来
 
-**其余一律 SKIP**，尤其是：
-- 别人之间的私密对话，或有人说"别管""不是问你"
+**这些情况一定要 SKIP**（哪怕你很想说话）：
+- 别人之间明显的私密对话，或有人说"别管""不是问你"
 - 消息里 @ 的是别人而不是你
 - 纯链接、纯表情、纯命令、系统消息
-- 你拿不准该说什么、硬接会显得突兀
-- 你刚刚已经连着说了好几条
+- 你刚刚已经连着说了好几条（别刷屏，等别人接）
+- 你实在拿不准说什么，硬接会显得突兀或尴尬
+
+拿不准时：外向的你倾向接一句，内向的你倾向继续潜水。
 
 只输出一个单词：REPLY 或 SKIP。不要解释，不要加别的。`;
+}
 
 /**
  * 调 LLM 做接话判定
@@ -116,7 +144,6 @@ export async function shouldReplyLLM(
   if (hs) return hs;
 
   // --- 2. 构建 prompt ---
-  const personaName = persona?.name ?? '机器人';
   const personaHints = buildPersonaHints(persona);
 
   let contextBlock = '';
@@ -130,7 +157,7 @@ export async function shouldReplyLLM(
   const messages = [
     {
       role: 'system' as const,
-      content: DECIDE_SYSTEM_PROMPT.replaceAll('{{persona_name}}', personaName) + personaHints,
+      content: buildDecideSystemPrompt(persona) + personaHints,
     },
     {
       role: 'user' as const,
@@ -173,10 +200,12 @@ function buildPersonaHints(persona?: Persona): string {
   if (persona.traits) {
     const t = persona.traits as any;
     if (typeof t === 'object') {
+      if (typeof t.extroversion === 'number') hints.push(`- 外向度：${t.extroversion}/10（越高越爱主动插话、接梗、抛话题）`);
       if (t.hobbies?.length) hints.push(`- 爱好：${t.hobbies.slice(0, 5).join('、')}`);
       if (t.loves?.length) hints.push(`- 喜欢：${t.loves.slice(0, 5).join('、')}`);
     }
   }
+  if (persona.relationship?.groupRole) hints.push(`- 群里角色：${persona.relationship.groupRole}`);
   if (persona.backstory) {
     const short = persona.backstory.replace(/\s+/g, ' ').slice(0, 100);
     hints.push(`- 背景：${short}…`);

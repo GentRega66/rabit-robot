@@ -7,7 +7,7 @@
  * 结果写入 profile.auto，并把每次结果留一份到 profile.archive 归档。
  * 手动填写的 impression / jargon 优先级更高，自动结果只做补充。
  */
-import type { BotConfig, TranscriptLine } from './types.js';
+import type { BotConfig, PendingAlias, TranscriptLine } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
@@ -21,11 +21,12 @@ const ARCHIVE_MAX = 10;
 const SYSTEM_PROMPT = `你在帮一个群聊机器人整理群资料。根据最近的群聊记录，总结这个群。
 
 只输出 JSON，不要任何其他内容：
-{"impression":"2~3 句话：这个群最近在聊什么、大家的关系和氛围如何","jargon":{"词":"它在这个群里的意思"}}
+{"impression":"2~3 句话：这个群最近在聊什么、大家的关系和氛围如何","jargon":{"词":"它在这个群里的意思"},"aliases":[{"name":"群里有人被称呼的外号/简称","refersTo":"你觉得指的是谁（写那个人当前的名字，不确定就留空字符串）","evidence":"原文里哪句话提到的"}]}
 
 要求：
 - impression 写成给机器人看的背景资料，不要编造没出现的事。
 - jargon 只收这个群里确实反复出现、或有明确群内含义的词（缩写、梗、昵称、暗号），最多 12 条；不确定的不要写。
+- aliases 只收"某个人被别人用不同于他显示名的方式称呼"的情况（如大家叫他「老王」但他显示名是「王小明」），最多 8 条；不确定指谁就把 refersTo 留空；不要把本人的当前显示名当成别名。
 - 不要收录普通词、语气词、脏话本身。
 - 全部用中文写。`;
 
@@ -89,6 +90,11 @@ export class GroupDigest {
         return false;
       }
       const jargon = await this.enrichJargon(sanitizeJargon(parsed?.jargon), p.topics ?? []);
+      // D：抽取非正式别名建议，只写入 pendingAliases 待人工确认，绝不自动合并身份
+      const byName = new Map<string, PendingAlias>();
+      for (const a of p.pendingAliases ?? []) byName.set(a.name.trim().toLowerCase(), a);
+      for (const a of sanitizeAliases(parsed?.aliases)) byName.set(a.name.trim().toLowerCase(), a);
+      const pendingAliases = [...byName.values()].sort((a, b) => b.at - a.at).slice(0, 20);
       const at = Date.now();
 
       const archive = [
@@ -99,6 +105,7 @@ export class GroupDigest {
       this.store.update(key, {
         auto: { impression, jargon, updatedAt: at },
         archive,
+        pendingAliases,
         digestPending: 0,
       });
       logger.info(`[group-digest] 已整理「${p.name}」: 黑话 ${Object.keys(jargon).length} 条`);
@@ -134,7 +141,7 @@ export class GroupDigest {
   }
 }
 
-function parseJson(text: string): { impression?: unknown; jargon?: unknown } | null {
+function parseJson(text: string): { impression?: unknown; jargon?: unknown; aliases?: unknown } | null {
   const cleaned = text.replace(/```(?:json)?/gi, '').trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
@@ -155,6 +162,29 @@ function sanitizeJargon(raw: unknown): Record<string, string> {
     if (!word || !meaning) continue;
     out[word] = meaning;
     if (Object.keys(out).length >= 12) break;
+  }
+  return out;
+}
+
+function sanitizeAliases(raw: unknown): PendingAlias[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingAlias[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String((item as any).name ?? '').trim().slice(0, 20);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const likelyName = String((item as any).refersTo ?? '').trim().slice(0, 20) || undefined;
+    out.push({
+      name,
+      likelyName,
+      evidence: String((item as any).evidence ?? '').trim().slice(0, 80),
+      at: Date.now(),
+    });
+    if (out.length >= 8) break;
   }
   return out;
 }

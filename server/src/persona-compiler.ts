@@ -9,7 +9,7 @@
  */
 import type { Persona } from './persona.js';
 
-export function compilePersona(p: Persona): string {
+export function compilePersona(p: Persona, opts?: { media?: boolean }): string {
   const sections: string[] = [];
 
   // ================== 1. 身份卡 ==================
@@ -78,6 +78,16 @@ ${
       : '敏感话题可以聊，但不要说太极端的话。',
     `当你完全不知道怎么回答时，从中随机挑一个说：${p.rules.fallbacks.map((x) => `「${x}」`).join(' / ')}`,
   ];
+  // 外向性 → 参与度行为指令：让"活泼/内向"真正体现在会不会主动开口上
+  if (p.traits.extroversion >= 7) {
+    rules.push('你外向活泼，是群里的活跃分子：看到有意思的话题会主动接一句、抛个梗、反问一句把天聊下去；没人@你时，只要话头递到嘴边也会顺口接，不要一直潜水。');
+  } else if (p.traits.extroversion <= 4) {
+    rules.push('你偏内向安静，群里大多时候潜水看大家聊，只在被叫到或确实有话想说时才开口。');
+  }
+  // 图片能力：媒体开关打开时才提示；关闭时聊天里不会出现任何图片指令
+  if (opts?.media !== false) {
+    rules.push('如果确实有一张现成的、可访问的图片链接（http 开头），你可以在回复里用 ![简短描述](图片网址) 的格式发出去；不确定链接是否有效就不要发，绝不要自己编造图片地址。');
+  }
   sections.push(`# 行为规则（强制遵守）
 
 ${rules.map((r) => `- ✅ ${r}`).join('\n')}`);

@@ -48,6 +48,12 @@ export const schema = z.object({
     topK: z.number().min(1).max(20).default(5),
     autoStore: z.boolean().default(true),
     scope: z.enum(['all', 'user-only', 'group-only']).default('all'),
+    /** 跨群召回过滤：来自其他群、命中敏感词的记忆不外传（本群记忆不受影响） */
+    crossGroupSensitive: z.object({
+      enabled: z.boolean().default(true),
+      /** 自定义敏感词；留空则使用内置词表 */
+      keywords: z.array(z.string()).default([]),
+    }).default({ enabled: true, keywords: [] }),
   }).default({ enabled: false, topK: 5, autoStore: true, scope: 'all' }),
   mood: z.object({
     enabled: z.boolean().default(true),
@@ -98,6 +104,92 @@ export const schema = z.object({
     maxImages: 1,
     prompt:
       '详细描述这张图片（中文），按顺序说明：1) 画面主体是什么、在做什么；2) 场景或风格；3) 图中所有可见文字，原样抄写，不要漏；4) 如果是表情包，说明它的情绪和梗；5) 如果是截图，说明是什么界面、显示了哪些关键信息。只描述看得见的内容，不要编造，也不要闲聊。',
+  }),
+  tts: z.object({
+    enabled: z.boolean().default(true),
+    engine: z.enum(['mimo', 'fish']).default('mimo'),
+    /** 被 @ 时转语音的概率 */
+    probability: z.number().min(0).max(1).default(0.3),
+    /** 每天最多发几条语音 */
+    maxPerDay: z.number().min(0).max(100).default(20),
+    /** 超过多少字不转语音 */
+    maxChars: z.number().min(10).max(500).default(100),
+    /** Edge TTS 兜底 */
+    edge: z.object({
+      voice: z.string().default('zh-CN-XiaoxiaoNeural'),
+      rate: z.string().default('+0%'),
+      pitch: z.string().default('+0Hz'),
+      volume: z.string().default('+0%'),
+    }).default({ voice: 'zh-CN-XiaoxiaoNeural', rate: '+0%', pitch: '+0Hz', volume: '+0%' }),
+    /** 优先使用「模型设置」里的 Provider 模型；地址/Key 不在这里配置 */
+    provider: z.object({
+      providerId: z.string().default(''),
+      modelId: z.string().default(''),
+      voice: z.string().default('mimo_default'),
+      style: z.string().default(''),
+      sampleFile: z.string().default(''),
+    }).default({ providerId: '', modelId: '', voice: 'mimo_default', style: '', sampleFile: '' }),
+    fish: z.object({
+      apiKey: z.string().default(''),
+      voiceId: z.string().default(''),
+      model: z.string().default('s2.1-pro-free'),
+    }).default({ apiKey: '', voiceId: '', model: 's2.1-pro-free' }),
+  }).default({
+    enabled: true,
+    engine: 'mimo',
+    probability: 0.3,
+    maxPerDay: 20,
+    maxChars: 100,
+    edge: { voice: 'zh-CN-XiaoxiaoNeural', rate: '+0%', pitch: '+0Hz', volume: '+0%' },
+    provider: { providerId: '', modelId: '', voice: 'mimo_default', style: '', sampleFile: '' },
+    fish: { apiKey: '', voiceId: '', model: 's2.1-pro-free' },
+  }),
+  media: z.object({
+    enabled: z.boolean().default(true),
+    stickers: z.boolean().default(true),
+    maxPerDay: z.number().min(0).max(50).default(8),
+    librarySize: z.number().min(10).max(2000).default(200),
+    urlTtlHours: z.number().min(1).max(720).default(24),
+    publicBaseUrl: z.string().default(''),
+    maxPerReply: z.number().min(0).max(4).default(2),
+    /** 图片存储：local=自建公网，s3=S3 兼容对象存储 */
+    storage: z.object({
+      type: z.enum(['local', 's3', 'oss']).default('local'),
+      endpoint: z.string().default(''),
+      region: z.string().default(''),
+      bucket: z.string().default(''),
+      accessKeyId: z.string().default(''),
+      secretAccessKey: z.string().default(''),
+      cdnBaseUrl: z.string().default(''),
+      keyPrefix: z.string().default('bot/media/'),
+    }).default({
+      type: 'local',
+      endpoint: '',
+      region: '',
+      bucket: '',
+      accessKeyId: '',
+      secretAccessKey: '',
+      cdnBaseUrl: '',
+      keyPrefix: 'bot/media/',
+    }),
+  }).default({
+    enabled: true,
+    stickers: true,
+    maxPerDay: 8,
+    librarySize: 200,
+    urlTtlHours: 24,
+    publicBaseUrl: '',
+    maxPerReply: 2,
+    storage: {
+      type: 'local',
+      endpoint: '',
+      region: '',
+      bucket: '',
+      accessKeyId: '',
+      secretAccessKey: '',
+      cdnBaseUrl: '',
+      keyPrefix: 'bot/media/',
+    },
   }),
   inner: z.object({
     enabled: z.boolean().default(true),
@@ -180,6 +272,38 @@ function migrateLegacyLLM(raw: Record<string, unknown>): boolean {
   return true;
 }
 
+/**
+ * 旧版 TTS 配置（自带 mimo.baseUrl/apiKey）迁移到「Provider 模型选择」。
+ * 只迁移字段结构，不自动启用任何模型（MiMo 必须由用户手动选择 Provider）。
+ */
+function migrateLegacyTts(raw: Record<string, unknown>): boolean {
+  const tts = raw.tts as any;
+  if (!tts || typeof tts !== 'object') return false;
+  let changed = false;
+
+  if (!tts.edge && (tts.voice || tts.rate)) {
+    tts.edge = { voice: tts.voice ?? 'zh-CN-XiaoxiaoNeural', rate: tts.rate ?? '+0%' };
+    delete tts.voice;
+    delete tts.rate;
+    changed = true;
+  }
+
+  const old = tts.mimo;
+  if (old && !tts.provider) {
+    tts.provider = {
+      providerId: '',
+      modelId: '',
+      voice: String(old.voice ?? 'mimo_default'),
+      style: '',
+      sampleFile: '',
+    };
+    delete tts.mimo;
+    changed = true;
+  }
+
+  return changed;
+}
+
 export function loadConfig(cwd = process.cwd()): BotConfig {
   const explicitPath = process.env.NEW_BOT_CONFIG;
   const candidates = explicitPath
@@ -201,6 +325,8 @@ export function loadConfig(cwd = process.cwd()): BotConfig {
   let migrated = false;
   // 向后兼容：旧 llm → providers
   if (migrateLegacyLLM(raw)) migrated = true;
+  // 向后兼容：TTS 自带的 MiMo 配置 → 选择已有 Provider 模型
+  if (migrateLegacyTts(raw)) migrated = true;
   // 向后兼容：有 systemPrompt 没 persona
   if (!raw.persona && typeof (raw as any).systemPrompt === 'string') {
     raw.persona = personaSchemaDefault();

@@ -63,8 +63,18 @@ export interface Persona {
   examples: PersonaExample[];
 }
 
+/** LLM 从聊天抽取的别名建议，需人工确认才写入 aliases */
+export interface PendingAlias {
+  name: string;
+  likelyName?: string;
+  evidence: string;
+  at: number;
+}
+
 export interface GroupProfile {
   guildId: string;
+  /** group=群聊/频道，dm=一对一私聊 */
+  kind?: 'group' | 'dm';
   name: string;
   impression: string;
   jargon: Record<string, string>;
@@ -72,6 +82,18 @@ export interface GroupProfile {
   topics?: string[];
   nicknames: Record<string, string>;
   addresses?: Record<string, string>;
+  /** uid -> 称呼是否仅本群（不跨群同步） */
+  addressLocalOnly?: Record<string, boolean>;
+  /** 是否已手动锁定主昵称：锁定后不再自动跟随 QQ 改名（控制台手填即锁定） */
+  nicknameLocked?: Record<string, boolean>;
+  /** 这个人所有被见过的称呼（主昵称 + 被@时显示的名字 + 手填别名） */
+  aliases?: Record<string, string[]>;
+  /** 待人工确认的非正式别名建议 */
+  pendingAliases?: PendingAlias[];
+  /** 从 QQ 拉到的官方群资料 */
+  groupInfo?: {
+    name: string; memo: string; classText: string; tags: string[]; memberNum: number; updatedAt: number;
+  };
   auto?: {
     impression: string;
     jargon: Record<string, string>;
@@ -134,6 +156,55 @@ export interface VisionConfig {
   modelId: string;
   maxImages: number;
   prompt: string;
+}
+
+export interface MediaStorageConfig {
+  type: 'local' | 's3' | 'oss';
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  cdnBaseUrl: string;
+  keyPrefix: string;
+}
+
+export interface MediaConfig {
+  enabled: boolean;
+  stickers: boolean;
+  maxPerDay: number;
+  librarySize: number;
+  urlTtlHours: number;
+  publicBaseUrl: string;
+  maxPerReply: number;
+  storage: MediaStorageConfig;
+}
+
+export interface TtsConfig {
+  enabled: boolean;
+  engine: 'mimo' | 'fish';
+  probability: number;
+  maxPerDay: number;
+  maxChars: number;
+  edge: {
+    voice: string;
+    rate: string;
+    pitch: string;
+    volume: string;
+  };
+  /** 从「模型设置」的 Provider 里选；留空走 Edge */
+  provider: {
+    providerId: string;
+    modelId: string;
+    voice: string;
+    style: string;
+    sampleFile: string;
+  };
+  fish: {
+    apiKey: string;
+    voiceId: string;
+    model: string;
+  };
 }
 
 export interface InnerConfig {
@@ -201,6 +272,8 @@ export interface BotConfig {
   knowledge: KnowledgeConfig;
   proactive: ProactiveConfig;
   vision: VisionConfig;
+  tts: TtsConfig;
+  media: MediaConfig;
   inner: InnerConfig;
   dsh: { endpoint: string; secret: string };
   plugins: { dir: string; enable: string[] };
@@ -279,6 +352,54 @@ export interface LogEntry {
   meta?: unknown;
 }
 
+export type UsageRange = 'today' | '7d' | '30d' | 'all';
+export type UsageKind = 'chat' | 'vision' | 'embedding' | 'tts';
+
+export interface UsageTotals {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requests: number;
+  missingUsage: number;
+  chars: number;
+}
+
+export interface UsageKindReport extends UsageTotals {
+  kind: UsageKind;
+}
+
+export interface UsageModelReport {
+  model: string;
+  totals: UsageTotals;
+  kinds: UsageKindReport[];
+}
+
+export interface UsageProviderReport {
+  id: string;
+  name: string;
+  protocol: string;
+  totals: UsageTotals;
+  models: UsageModelReport[];
+}
+
+export interface UsageDayReport extends UsageTotals {
+  date: string;
+}
+
+export interface UsageReport {
+  range: UsageRange;
+  generatedAt: number;
+  since: string | null;
+  totals: UsageTotals;
+  byKind: UsageKindReport[];
+  providers: UsageProviderReport[];
+  daily: UsageDayReport[];
+}
+
+export function fetchUsage(range: UsageRange) {
+  return api<UsageReport>(`/api/usage?range=${range}`);
+}
+
 const API = (import.meta.env.VITE_API ?? '') as string;
 
 export async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
@@ -290,4 +411,43 @@ export async function api<T = any>(path: string, init?: RequestInit): Promise<T>
 export function wsURL(): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   return `${proto}://${location.host}/ws`;
+}
+
+/** 机器人在群内的实时状态（排障用） */
+export interface GroupState {
+  memberOpenid: string;
+  joinedAt: string;
+  allowProactiveMsg: boolean;
+  recvMsgSetting: string;
+  role: string;
+}
+
+export function fetchGroupState(guildId: string) {
+  return api<{ ok: boolean; data?: GroupState; error?: string }>(
+    `/api/groups/${encodeURIComponent(guildId)}/state`,
+  );
+}
+
+/** 从 QQ 拉取群成员列表，批量刷新昵称/别名（需开放平台权限，未开通返回 ok:false） */
+export function syncGroupMembers(guildId: string) {
+  return api<{ ok: boolean; count?: number; error?: string; data: GroupProfile }>(
+    `/api/groups/${encodeURIComponent(guildId)}/sync-members`,
+    { method: 'POST' },
+  );
+}
+
+/** 确认一条别名建议：绑定到指定 userId */
+export function confirmPendingAlias(guildId: string, name: string, userId: string) {
+  return api<{ ok: boolean; data: GroupProfile }>(
+    `/api/groups/${encodeURIComponent(guildId)}/pending-aliases/confirm`,
+    { method: 'POST', body: JSON.stringify({ name, userId }) },
+  );
+}
+
+/** 忽略一条别名建议 */
+export function ignorePendingAlias(guildId: string, name: string) {
+  return api<{ ok: boolean; data: GroupProfile }>(
+    `/api/groups/${encodeURIComponent(guildId)}/pending-aliases/ignore`,
+    { method: 'POST', body: JSON.stringify({ name }) },
+  );
 }
