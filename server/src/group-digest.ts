@@ -90,23 +90,29 @@ export class GroupDigest {
         return false;
       }
       const jargon = await this.enrichJargon(sanitizeJargon(parsed?.jargon), p.topics ?? []);
-      // D：抽取非正式别名建议，只写入 pendingAliases 待人工确认，绝不自动合并身份
-      // 已被人工 ignore / confirm 过的别名名（ignoredAliasNames）永远不再被建议
-      const ignored = new Set([...(p.ignoredAliasNames ?? []), ...Object.values(p.aliases ?? {}).flat().map((a) => a.trim().toLowerCase())]);
+      // D：抽取非正式别名建议，只写入 pendingAliases 待人工确认，绝不自动合并身份。
+      // 关键：模型调用可能持续几十秒，期间用户可能在控制台确认 / 忽略建议。
+      // 这里必须基于「最新档案」重新合并，否则会用调用前的旧快照把用户的点击结果覆盖回去
+      // （表现就是点了忽略，过一会儿建议又冒出来）。
+      const current = this.store.get(key) ?? p;
+      const ignored = new Set([
+        ...(current.ignoredAliasNames ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean),
+        ...Object.values(current.aliases ?? {}).flat().map((a) => a.trim().toLowerCase()).filter(Boolean),
+      ]);
       const byName = new Map<string, PendingAlias>();
-      for (const a of p.pendingAliases ?? []) {
-        const key = a.name.trim().toLowerCase();
-        if (!ignored.has(key)) byName.set(key, a);
+      for (const a of current.pendingAliases ?? []) {
+        const name = a.name.trim().toLowerCase();
+        if (name && !ignored.has(name)) byName.set(name, a);
       }
       for (const a of sanitizeAliases(parsed?.aliases)) {
-        const key = a.name.trim().toLowerCase();
-        if (!ignored.has(key)) byName.set(key, a);
+        const name = a.name.trim().toLowerCase();
+        if (name && !ignored.has(name)) byName.set(name, a);
       }
       const pendingAliases = [...byName.values()].sort((a, b) => b.at - a.at).slice(0, 20);
       const at = Date.now();
 
       const archive = [
-        ...(p.archive ?? []),
+        ...(current.archive ?? []),
         { at, impression, jargon },
       ].slice(-ARCHIVE_MAX);
 

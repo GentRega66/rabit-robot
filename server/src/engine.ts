@@ -59,6 +59,8 @@ export class NewBotEngine {
   public inner!: InnerLife;
   /** 每个会话最近 20 条消息（包含机器人没接的话），用于理解上下文 */
   private transcripts = new Map<string, TranscriptLine[]>();
+  /** 复读附和记录：同一波「+1」只跟一次，避免机器人跟着刷屏 */
+  private chorus = new Map<string, { sig: string; at: number }>();
   /** 记忆整理缓冲：攒够几句再抽事实，避免单句丢上下文 */
   private memBatch = new Map<string, {
     lines: string[];
@@ -315,6 +317,8 @@ export class NewBotEngine {
 
   private async onMessage(msg: ChatMessage) {
     const key = sessionKeyOf(msg);
+    // 识图会把描述拼进 content，这里先记住「原消息是不是图片」，复读判定不能用它
+    const hasImage = !!msg.images?.length;
 
     // ===== 1. 所有消息都 touch 群（记录活跃时间 + 自动建 profile） =====
     // QQ 群没有 guild_id，用 group_openid 作为群标识，否则群聊管理永远不会生效
@@ -410,6 +414,7 @@ export class NewBotEngine {
         username: msg.username,
         content: msg.content,
         at: msg.timestamp,
+        hasImage,
       };
       this.transcripts.set(key, [...recent, line].slice(-20));
       // 群资料自动整理：累计到阈值后异步更新印象/黑话并归档
@@ -431,9 +436,29 @@ export class NewBotEngine {
     //   - 没被 @ → 先过闸门（关键词必回 / 潜水概率抽样），通过了才让 LLM 判定
     let willReply = msg.atBot;
     let replyReason = msg.atBot ? 'atBot' : '';
+    const gate = msg.atBot ? null : replyGate(msg, this.config.reply, this.config.persona);
 
-    if (!willReply) {
-      const gate = replyGate(msg, this.config.reply, this.config.persona);
+    // ===== 4.05 群聊复读：不同的人紧接着说几乎一样的话（队形）→ 跟一句「+1」 =====
+    // 别让模型对着同一句话挨个生成正经回复；同一波复读只跟一次，之后保持安静。
+    // 只处理「正常聊天被概率漏掉」或「活跃模式」的情况；纯表情/太短/命令等硬跳过不跟风
+    if (gate && (gate.action === 'decide' || gate.reason.startsWith('lottery-miss'))) {
+      const plus = hasImage ? null : this.plusOneReply(key, msg, recent);
+      if (plus) {
+        logger.info(`[engine] 复读 +1 ← ${msg.username}: "${msg.content.slice(0, 40)}"`);
+        await this.sendReply({
+          channelId: msg.groupOpenid || msg.channelId,
+          content: plus,
+          replyMessageId: msg.id,
+          dm: false,
+        });
+        this.stats.incReply();
+        this.proactive?.noteBotReply(key);
+        this.noteBotForMemory(key, plus);
+        return;
+      }
+    }
+
+    if (!willReply && gate) {
       if (gate.action === 'reply') {
         willReply = true;
         replyReason = gate.reason;
@@ -474,6 +499,31 @@ export class NewBotEngine {
       // 内心生活：反思这轮对话，决定要不要写日记 / 进化草稿 / 核心记忆（异步，不阻塞）
       this.inner?.observeExchange(key || 'dm', msg, reply.content);
     }
+  }
+
+  /**
+   * 检测群聊「复读」：上一条是别人说的、90 秒内、内容几乎一样 → 用「+1」附和。
+   * 同一波复读只跟一次；短时间内也不反复刷「+1」。返回要发的内容，不构成复读返回 null。
+   */
+  private plusOneReply(key: string, msg: ChatMessage, recent: TranscriptLine[]): string | null {
+    if (!key || (!msg.groupOpenid && !msg.guildId)) return null;
+    const content = normalizeRepeat(msg.content);
+    if (content.length < 4 || content.length > 60) return null;
+
+    const now = msg.timestamp || Date.now();
+    // 只看紧挨着的上一条（90 秒内）；同一个人自己重复不算复读，中间插了别的话也不再算
+    const prev = [...recent].reverse().find((l) => now - l.at <= 90_000);
+    if (!prev || prev.userId === msg.userId) return null;
+    // 图片消息（含识图后的文字描述）不算复读，避免把两张图的描述当成同一句话
+    if (prev.hasImage || /[\[［]图片|发了一张图片/.test(prev.content)) return null;
+    if (!isRepeat(content, normalizeRepeat(prev.content))) return null;
+
+    const last = this.chorus.get(key);
+    if (last && (now - last.at < 45_000 || (last.sig === content && now - last.at < 180_000))) return null;
+    this.chorus.set(key, { sig: content, at: now });
+
+    // 「+1」就是直接把上一条复读一遍，不加任何后缀
+    return prev.content.trim();
   }
 
   /**
@@ -801,4 +851,20 @@ function segmentReply(content: string): string[] {
 /** 按字数模拟打字耗时，350~1800ms */
 function typingDelay(segment: string): number {
   return Math.min(1800, 350 + segment.length * 45 + Math.random() * 300);
+}
+
+/** 复读检测前先归一化：去掉空白、标点、符号和表情，统一大小写 */
+function normalizeRepeat(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}\p{Extended_Pictographic}]/gu, '')
+    .slice(0, 80);
+}
+
+/** 两句话是否算「同一句」：完全一致，或短的那句被长的那句包含且长度接近 */
+function isRepeat(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 4 && long.includes(short) && short.length / long.length >= 0.7;
 }

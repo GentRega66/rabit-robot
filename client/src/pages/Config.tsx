@@ -1284,7 +1284,7 @@ function PluginsTab({
   setDshPlugins: (k: keyof BotConfig['dshPlugins'], v: any) => void;
   onAdd: () => void;
 }) {
-  const builtin = ['echo', 'help', 'weather', 'hell-joke'];
+  const builtin = ['echo', 'help', 'weather', 'hell-joke', 'what-to-eat'];
   const [pkgDraft, setPkgDraft] = useState('');
   const [toolStatus, setToolStatus] = useState<DshToolStatus | null>(null);
 

@@ -97,6 +97,8 @@ export interface TranscriptLine {
   username: string;
   content: string;
   at: number;
+  /** 这条消息是否带图片（复读检测用：图片不算复读） */
+  hasImage?: boolean;
 }
 
 export interface ChatAdapter {

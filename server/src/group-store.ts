@@ -289,7 +289,7 @@ export class GroupStore {
     const pending = (p.pendingAliases ?? []).filter((a) => a.name.trim().toLowerCase() !== target);
     this.seeAlias(guildId, userId, name); // 加进别名表（内部会持久化）
     // confirm 过的别名也加入忽略池，digest 不再重复建议
-    const ignored = Array.from(new Set([...(p.ignoredAliasNames ?? []), target]));
+    const ignored = this.mergeIgnored(p.ignoredAliasNames, target);
     return this.update(guildId, { pendingAliases: pending, ignoredAliasNames: ignored });
   }
 
@@ -298,10 +298,19 @@ export class GroupStore {
     const p = this.get(guildId);
     if (!p) return undefined;
     const target = (name || '').trim().toLowerCase();
+    if (!target) return undefined;
     const pending = (p.pendingAliases ?? []).filter((a) => a.name.trim().toLowerCase() !== target);
     // ignore 的别名加入忽略池，digest 不再重复建议
-    const ignored = Array.from(new Set([...(p.ignoredAliasNames ?? []), target]));
+    const ignored = this.mergeIgnored(p.ignoredAliasNames, target);
     return this.update(guildId, { pendingAliases: pending, ignoredAliasNames: ignored });
+  }
+
+  /** 合并忽略池：统一小写、去掉空串和重复项 */
+  private mergeIgnored(prev: string[] | undefined, name: string): string[] {
+    const set = new Set((prev ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const n = name.trim().toLowerCase();
+    if (n) set.add(n);
+    return [...set];
   }
 
   /**
@@ -314,6 +323,16 @@ export class GroupStore {
     if (!p.nicknameLocked) { p.nicknameLocked = {}; dirty = true; }
     if (!p.addressLocalOnly) { p.addressLocalOnly = {}; dirty = true; }
     if (!p.pendingAliases) { p.pendingAliases = []; dirty = true; }
+    // 防御：自动整理在模型返回后可能用旧快照回填，导致已确认/忽略的建议又出现。
+    // 这里统一把落在忽略池里的建议丢掉，保证界面和忽略池一致。
+    if (p.pendingAliases.length && p.ignoredAliasNames?.length) {
+      const ignored = new Set(p.ignoredAliasNames.map((s) => s.trim().toLowerCase()).filter(Boolean));
+      const kept = p.pendingAliases.filter((a) => !ignored.has(a.name.trim().toLowerCase()));
+      if (kept.length !== p.pendingAliases.length) {
+        p.pendingAliases = kept;
+        dirty = true;
+      }
+    }
     if (!p.kind) {
       // 老数据没有 kind。私聊的会话键就是对方 openid，且只会登记这一个成员；
       // 群聊的 guildId 是 group_openid，和成员 openid 不同。据此回填。
