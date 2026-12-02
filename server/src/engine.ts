@@ -100,7 +100,7 @@ export class NewBotEngine {
     // 2. 选择适配器（注入 groupStore + mem0 + mood + 内心 + 知识库）
     this.adapter = this.config.mode === 'dsh'
       ? new DSHAdapter(this.config, this.groupStore)
-      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary);
+      : new LocalLLMAdapter(this.config, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary, this.plugins);
     logger.info(`[engine] run mode = ${this.config.mode}, adapter = ${this.adapter.name}`);
 
     // 3. 构造上下文
@@ -110,6 +110,31 @@ export class NewBotEngine {
         await this.sendReply(reply);
       },
       log: (level, msg, meta) => logger.log(level, msg, meta),
+      // 插件直接调用模型（不经过人格对话）。主 provider 失败时自动换备用。
+      complete: async (prompt, opts) => {
+        const active = getActiveProvider(this.config);
+        const list = [active, ...this.config.providers.filter((p) => p !== active && p.apiKey)];
+        const messages = [
+          ...(opts?.system ? [{ role: 'system' as const, content: opts.system }] : []),
+          { role: 'user' as const, content: prompt },
+        ];
+        for (const p of list) {
+          if (!p?.apiKey) continue;
+          const model = p === active ? this.config.activeLLM.modelId || p.models[0]?.id : p.models[0]?.id;
+          if (!model) continue;
+          try {
+            return await chat(p, {
+              model,
+              messages,
+              temperature: opts?.temperature ?? 0.9,
+              max_tokens: opts?.maxTokens ?? 300,
+            });
+          } catch (e) {
+            logger.warn(`[ctx.complete] ${p.id ?? 'provider'} 失败: ${(e as Error).message}`);
+          }
+        }
+        throw new Error('所有模型均不可用');
+      },
     };
 
     // 3.5 DSH 工具插件（只加载 tool 型插件）
@@ -181,6 +206,7 @@ export class NewBotEngine {
   }
 
   async reloadConfig(next: BotConfig) {
+    const prevQQ = { ...this.config.qq };
     this.config = next;
     this.mem0 = new Mem0Client(next);
     this.knowledge.setConfig(next);
@@ -194,10 +220,32 @@ export class NewBotEngine {
 
     this.adapter = next.mode === 'dsh'
       ? new DSHAdapter(next, this.groupStore)
-      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary);
+      : new LocalLLMAdapter(next, this.groupStore, this.mem0, this.mood, this.inner, this.knowledge, this.mediaLibrary, this.plugins);
 
     this.proactive.stop();
     this.proactive.start();
+
+    // QQ 凭证变了必须重连：运行中的连接还持有旧 AppID/Secret，
+    // 否则会一直报 invalid appid or secret (code=100016)，直到重启进程
+    const credsChanged =
+      prevQQ.appId !== next.qq.appId ||
+      prevQQ.appSecret !== next.qq.appSecret ||
+      prevQQ.sandbox !== next.qq.sandbox;
+    if (credsChanged) {
+      logger.info('[engine] QQ 凭证已变更，重连网关…');
+      try {
+        await this.qq?.stop();
+      } catch (e: any) {
+        logger.warn(`[engine] 停止旧 QQ 连接失败: ${e?.message ?? e}`);
+      }
+      this.qq = new QQAdapter(
+        next,
+        { onMessage: (msg) => this.onMessage(msg) },
+        (key, userId) => this.groupStore.get(key)?.nicknames[userId],
+      );
+      await this.qq.start();
+    }
+
     logger.info(`[engine] 已热重载配置，当前模式: ${next.mode}`);
   }
 

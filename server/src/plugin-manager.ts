@@ -37,6 +37,14 @@ export class PluginManager {
     return this.plugins.slice();
   }
 
+  /** 所有已启用插件提供的系统提示词片段 */
+  get systemPromptBlock(): string {
+    return this.plugins
+      .map((p) => p.systemPrompt?.trim())
+      .filter((s): s is string => !!s)
+      .join('\n\n');
+  }
+
   /** 依次询问插件要不要处理；首个返回非 null/undefined 的即生效 */
   async dispatch(msg: import('./types.js').ChatMessage, ctx: BotContext) {
     for (const p of this.plugins) {

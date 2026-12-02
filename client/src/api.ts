@@ -428,6 +428,96 @@ export function fetchGroupState(guildId: string) {
   );
 }
 
+// ---------- 多机器人 ----------
+export interface BotInfo {
+  id: string;
+  name: string;
+  port: number;
+  isPrimary: boolean;
+  configPath: string;
+  dataDir: string;
+  appId: string;
+  appIdMasked: string;
+  createdAt: number;
+  running: boolean;
+  self: boolean;
+}
+
+export interface BotsResponse {
+  ok: boolean;
+  canManage: boolean;
+  selfId: string;
+  bots: BotInfo[];
+  error?: string;
+}
+
+export type BotSyncKey =
+  | 'providers'
+  | 'vision'
+  | 'persona'
+  | 'interaction'
+  | 'memory'
+  | 'knowledge'
+  | 'tts'
+  | 'media'
+  | 'inner'
+  | 'plugins'
+  | 'groups'
+  | 'reminders';
+
+export const BOT_SYNC_OPTIONS: { key: BotSyncKey; label: string; desc: string }[] = [
+  { key: 'providers', label: '模型与 API', desc: 'Provider、激活模型、Embedding' },
+  { key: 'vision', label: '识图', desc: '视觉模型与识图模式' },
+  { key: 'persona', label: '人设', desc: '角色设定、语气、示例对话' },
+  { key: 'interaction', label: '互动与情绪', desc: '接话判定、情绪、主动搭话' },
+  { key: 'memory', label: '记忆', desc: '记忆配置与已有的 Mem0 记忆' },
+  { key: 'knowledge', label: '知识库', desc: '知识库配置与全部文档' },
+  { key: 'tts', label: '语音', desc: 'TTS 配置与参考音频' },
+  { key: 'media', label: '媒体与表情包', desc: '媒体配置与素材库' },
+  { key: 'inner', label: '内心', desc: '日记、进化、核心记忆' },
+  { key: 'plugins', label: '插件', desc: '插件启用列表与 DSH 配置' },
+  { key: 'groups', label: '群配置', desc: '群印象、称呼、黑话' },
+  { key: 'reminders', label: '定时任务', desc: '已有的提醒任务' },
+];
+
+export function fetchBots() {
+  return api<BotsResponse>('/api/bots');
+}
+
+export async function createBot(input: {
+  name: string;
+  appId: string;
+  appSecret: string;
+  sourceBotId: string;
+  sync: BotSyncKey[];
+}): Promise<{ ok: boolean; error?: string; bot?: BotInfo; url?: string }> {
+  const r = await fetch('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const j = await r.json().catch(() => ({}));
+  return { ...j, ok: r.ok && !!j.ok, error: j.error ?? (r.ok ? undefined : `HTTP ${r.status}`) };
+}
+
+export function startBot(id: string) {
+  return api<{ ok: boolean; bots: BotInfo[]; error?: string }>(`/api/bots/${encodeURIComponent(id)}/start`, {
+    method: 'POST',
+  });
+}
+
+export function stopBot(id: string) {
+  return api<{ ok: boolean; bots: BotInfo[]; error?: string }>(`/api/bots/${encodeURIComponent(id)}/stop`, {
+    method: 'POST',
+  });
+}
+
+export function deleteBot(id: string) {
+  return api<{ ok: boolean; bots: BotInfo[]; error?: string }>(`/api/bots/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 /** 从 QQ 拉取群成员列表，批量刷新昵称/别名（需开放平台权限，未开通返回 ok:false） */
 export function syncGroupMembers(guildId: string) {
   return api<{ ok: boolean; count?: number; error?: string; data: GroupProfile }>(

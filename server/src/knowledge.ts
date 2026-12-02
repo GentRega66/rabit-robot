@@ -104,6 +104,9 @@ export class KnowledgeBase {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const db = new Database(this.file);
     db.pragma('journal_mode = WAL');
+    // WAL 在小事务下不会自动落盘，容器重建/磁盘挂载异常时可能丢数据；
+    // 调低自动 checkpoint 阈值，并在每次写入后主动 checkpoint
+    db.pragma('wal_autocheckpoint = 32');
     db.exec(`
       CREATE TABLE IF NOT EXISTS docs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,6 +138,15 @@ export class KnowledgeBase {
     return db;
   }
 
+  /** 把 WAL 落盘到主库文件，避免容器重建时丢失最近的写入 */
+  private checkpoint(): void {
+    try {
+      this.db?.pragma('wal_checkpoint(PASSIVE)');
+    } catch (e) {
+      logger.warn(`[kb] wal checkpoint 失败: ${(e as Error).message}`);
+    }
+  }
+
   // ==================== 别名 ====================
 
   aliases(): Record<string, string> {
@@ -160,6 +172,7 @@ export class KnowledgeBase {
     this.ensure()
       .prepare(`INSERT INTO meta(key,value) VALUES('aliases',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(JSON.stringify(cleaned));
+    this.checkpoint();
     return cleaned;
   }
 
@@ -204,6 +217,7 @@ export class KnowledgeBase {
     });
 
     const id = tx();
+    this.checkpoint();
     logger.info(`[kb] + 文档 #${id}「${title}」${pieces.length} 段 ${tags.join(',') || '无标签'}`);
     return id;
   }
@@ -248,6 +262,7 @@ export class KnowledgeBase {
       db.prepare(`INSERT INTO meta(key,value) VALUES(?,?)`).run('aliases', JSON.stringify(imported.aliases));
     }
 
+    this.checkpoint();
     logger.info(`[kb] ✓ 从 Git 恢复 ${imported.docs.length} 篇文档`);
   }
 
@@ -279,6 +294,7 @@ export class KnowledgeBase {
       });
     });
     tx();
+    this.checkpoint();
   }
 
   deleteDoc(id: number) {
@@ -287,6 +303,7 @@ export class KnowledgeBase {
       db.prepare(`DELETE FROM chunks WHERE doc_id=?`).run(id);
       db.prepare(`DELETE FROM docs WHERE id=?`).run(id);
     })();
+    this.checkpoint();
     logger.info(`[kb] - 文档 #${id}`);
   }
 
@@ -523,6 +540,10 @@ export class KnowledgeBase {
           }
         }
         if (maxLen >= 2) score += Math.min(0.22, 0.16 + 0.03 * (maxLen - 2) + 0.01 * lexWeight);
+        // 整句字面命中：忽略空白/标点后切片包含完整查询时给强加成，
+        // 避免「战斗力只有5的渣渣」这类短梗被无关切片靠向量相似度挤掉
+        const nq = query.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+        if (nq.length >= 2 && text.replace(/[\s\p{P}\p{S}]+/gu, '').includes(nq)) score += 0.2;
         return { row: r, tags, score };
       })
       .filter((s) => s.score >= MIN_SCORE)

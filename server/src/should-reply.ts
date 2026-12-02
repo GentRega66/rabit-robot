@@ -35,14 +35,22 @@ export type GateDecision =
  *   - diving 模式 → 概率命中才 decide，否则 skip
  */
 export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona): GateDecision {
-  const hs = hardSkip(msg.content);
-  if (hs) return { action: 'skip', reason: hs.reason };
-
   const keywords = [persona?.name, ...(gate.keywords ?? [])]
     .map((k) => k?.trim())
     .filter((k): k is string => !!k);
   const hit = keywords.find((k) => msg.content.includes(k));
-  if (hit) return { action: 'reply', reason: `keyword:${hit}` };
+
+  // 叫名字/关键词的消息哪怕很短（如「小爱」）也必须回，优先于「太短」规则
+  if (hit) {
+    const hs = hardSkip(msg.content);
+    if (!hs) return { action: 'reply', reason: `keyword:${hit}` };
+  }
+
+  // 太短（≤2 字符）零成本跳过；放在关键词判定之后，避免「小爱」这类呼唤被吞掉
+  if (msg.content.trim().length <= 2) return { action: 'skip', reason: 'hard-skip:too-short' };
+
+  const hs = hardSkip(msg.content);
+  if (hs) return { action: 'skip', reason: hs.reason };
 
   if (gate.mode === 'active') return { action: 'decide', reason: 'mode:active' };
 
@@ -59,7 +67,6 @@ export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona
 
 // ========== 第一层：硬跳过（零成本） ==========
 const SKIP_PATTERNS: RegExp[] = [
-  /^[\s\S]{0,2}$/,                                                     // 太短（≤2字符）
   /^[哈嗯啊哦呃呵诶呀]+[哈嗯啊哦呃呵诶呀~！。.!?]*$/,                 // 纯语气词
   /^[\p{Emoji_Presentation}\p{Extended_Pictographic}]+$/u,            // 纯表情
   /^[!/\\].+/,                                                          // 命令/指令

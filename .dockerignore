@@ -1,0 +1,11 @@
+# 把依赖 node_modules、构建产物、本地临时文件、git 都扔进构建上下文
+node_modules/
+dist/
+.vite/
+*.log
+*.tmp
+.git/
+.gitignore
+.DS_Store
+kb-drafts/
+scripts/build-portable.ps1

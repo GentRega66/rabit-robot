@@ -1,0 +1,44 @@
+services:
+  newbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: newbot:latest
+    container_name: newbot
+    restart: unless-stopped
+
+    # 暴露端口给宿主机
+    ports:
+      - "7788:7788"
+      # 如果启用了多机器人，下面这个 bot 端口群也要映射
+      - "7801-7820:7801-7820"
+
+    # 把本地配置文件和数据目录挂进容器
+    volumes:
+      # loadConfig() 从 cwd (容器内是 /app) 下找 config.local.yaml
+      - ./server/config.local.yaml:/app/config.local.yaml:ro
+      # 同时挂一份到 server/ 方便手动检查
+      - ./server/config.local.yaml:/app/server/config.local.yaml:ro
+      # 主机器人数据
+      - ./server/data:/app/data
+      # 子机器人数据（/app/server/bots/<id>/data/），必须挂出来否则删容器就丢
+      - ./server/bots:/app/server/bots
+      # 插件目录（可选，自定义插件从宿主机挂载进来）
+      - ./plugins:/app/plugins:ro
+
+    # 让容器内 fork 的子进程能拿到同样的环境变量
+    environment:
+      - RABBIT_DATA_DIR=/app/data
+      - TZ=Asia/Shanghai
+
+    # 等 QQ 网关连接、bot 进程 fork 出来才算健康
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:7788/api/stats"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    # DSH 端口转发（如果不用 DSH 可以删掉）
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"

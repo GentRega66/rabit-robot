@@ -513,7 +513,7 @@ export default function Config() {
 
   // ---------- 插件 ----------
   const addPlugin = () => {
-    const id = prompt('输入要启用的插件 id（内置示例: echo / help / weather）：');
+    const id = prompt('输入要启用的插件 id（内置示例: echo / help / weather / hell-joke）：');
     if (!id) return;
     if (cfg.plugins.enable.includes(id)) return;
     setPlugins('enable', [...cfg.plugins.enable, id]);
@@ -1284,7 +1284,7 @@ function PluginsTab({
   setDshPlugins: (k: keyof BotConfig['dshPlugins'], v: any) => void;
   onAdd: () => void;
 }) {
-  const builtin = ['echo', 'help', 'weather'];
+  const builtin = ['echo', 'help', 'weather', 'hell-joke'];
   const [pkgDraft, setPkgDraft] = useState('');
   const [toolStatus, setToolStatus] = useState<DshToolStatus | null>(null);
 
@@ -2852,6 +2852,12 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewErr, setPreviewErr] = useState('');
 
+  // AI 解析人格
+  const [parseText, setParseText] = useState('');
+  const [parseLoading, setParseLoading] = useState(false);
+  const [parseErr, setParseErr] = useState('');
+  const [parsedPersona, setParsedPersona] = useState<Persona | null>(null);
+
   const setTrait = (k: keyof Persona['traits'], v: number) =>
     setPersona({ ...cfg, traits: { ...cfg.traits, [k]: v } });
   const setSpeech = <K extends keyof Persona['speech']>(k: K, v: Persona['speech'][K]) =>
@@ -2895,6 +2901,129 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
             </button>
           </div>
         </div>
+      </Card>
+
+      {/* AI 人格解析 */}
+      <Card title="AI 人格解析" icon="robot">
+        <p className="text-xs text-ink-800/60 mb-3">
+          把一整段你想要的人格描述粘贴进来（可以是小说角色卡、游戏设定、或者自由文字），大模型会自动把它整理成下面的结构化配置。
+        </p>
+
+        <textarea
+          className="textarea"
+          rows={6}
+          value={parseText}
+          onChange={(e) => { setParseText(e.target.value); setParsedPersona(null); setParseErr(''); }}
+          placeholder={`比如：我想要一个 AI 助手，名字叫小樱，外表像 14 岁的魔法少女，说话很温柔但有时候会有点小迷糊...`}
+        />
+
+        <div className="flex items-center gap-3 mt-3">
+          <button
+            className="btn-primary !py-1.5 !px-4 text-sm"
+            disabled={parseLoading || !parseText.trim()}
+            onClick={async () => {
+              setParseLoading(true);
+              setParseErr('');
+              setParsedPersona(null);
+              try {
+                const r = await api<{ ok: boolean; persona: Persona; error?: string }>('/api/persona/parse', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: parseText.trim() }),
+                });
+                if (!r.ok || !r.persona) throw new Error(r.error || '解析失败');
+                setParsedPersona(r.persona);
+              } catch (e: any) {
+                setParseErr(e?.message || '请求失败');
+              } finally {
+                setParseLoading(false);
+              }
+            }}
+          >
+            {parseLoading ? '解析中…' : <><Icon name="robot" size={16} /> AI 解析</>}
+          </button>
+          <button
+            className="btn-ghost !py-1.5 !px-3 text-sm"
+            onClick={() => { setParseText(''); setParsedPersona(null); setParseErr(''); }}
+          >
+            清空
+          </button>
+          <span className="text-[11px] text-ink-800/50">会使用当前激活的大模型进行解析</span>
+        </div>
+
+        {parseErr && (
+          <div className="mt-3 text-sm text-red-500 bg-red-50/60 rounded-xl px-3 py-2 border border-red-200/60">
+            ⚠ {parseErr}
+          </div>
+        )}
+
+        {/* 解析结果预览 + 确认覆盖 */}
+        {parsedPersona && (
+          <div className="mt-4 rounded-2xl bg-gradient-to-br from-cream-100/80 to-sky2-300/20 border border-sakura-300/50 overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-white/50 border-b border-sakura-300/40">
+              <div className="text-sm font-semibold text-ink-900">✅ 解析完成，预览如下</div>
+              <span className="text-[11px] text-ink-800/50">这是 AI 总结的草稿，请确认后再覆盖</span>
+            </div>
+
+            <div className="p-4 text-[12px] text-ink-800 space-y-2.5 leading-relaxed">
+              <div className="flex gap-4 flex-wrap">
+                <span className="chip bg-sakura-500/20 text-sakura-600 font-semibold">{parsedPersona.name}</span>
+                <span className="text-ink-800/60">{parsedPersona.gender} · {parsedPersona.species}</span>
+                <span className="text-ink-800/50">{parsedPersona.age}</span>
+              </div>
+              <div>
+                <span className="font-semibold text-ink-900">一句话：</span>{parsedPersona.oneLineIntro}
+              </div>
+              <div>
+                <span className="font-semibold text-ink-900">说话语气：</span>{parsedPersona.speech.tone}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['openness','agreeableness','extroversion','conscientiousness','neuroticism'] as const).map((t) => (
+                  <span key={t} className="chip bg-white/80 text-ink-700">
+                    {({ openness:'开放', agreeableness:'宜人', extroversion:'外向', conscientiousness:'尽责', neuroticism:'神经质' } as const)[t]} {parsedPersona.traits[t]}
+                  </span>
+                ))}
+              </div>
+              <div className="text-ink-800/70">
+                <span className="font-semibold text-ink-900">背景故事：</span>
+                {parsedPersona.backstory.length > 180 ? parsedPersona.backstory.slice(0, 180) + '...' : parsedPersona.backstory}
+              </div>
+              <div className="text-ink-800/70">
+                <span className="font-semibold text-ink-900">群里身份：</span>{parsedPersona.relationship.groupRole}
+                {' · '}
+                <span className="font-semibold text-ink-900">对用户：</span>{parsedPersona.relationship.attitudeToUsers}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <span className="text-ink-800/50 mr-1">口头禅:</span>
+                {parsedPersona.speech.prefixes.slice(0,3).map((x,i) => <span key={'p'+i} className="chip bg-sky2-200/60 text-sky2-700">{x}</span>)}
+                {parsedPersona.speech.suffixes.slice(0,3).map((x,i) => <span key={'s'+i} className="chip bg-sky2-200/60 text-sky2-700">{x}</span>)}
+                <span className="text-ink-800/50 ml-2 mr-1">示例对话 {parsedPersona.examples.length} 组</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between px-4 py-3 bg-white/60 border-t border-sakura-300/40 gap-3">
+              <span className="text-[11px] text-ink-800/50">⚠ 覆盖后当前手动编辑的人格会被全部替换，建议先确认</span>
+              <div className="flex gap-2">
+                <button
+                  className="btn-ghost !py-1.5 !px-3 text-xs"
+                  onClick={() => setParsedPersona(null)}
+                >
+                  放弃
+                </button>
+                <button
+                  className="btn-primary !py-1.5 !px-4 text-xs"
+                  onClick={() => {
+                    setPersona(parsedPersona);
+                    setParsedPersona(null);
+                    setParseText('');
+                  }}
+                >
+                  ✅ 确认覆盖到当前人格
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* 基础身份 */}

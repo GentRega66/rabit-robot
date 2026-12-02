@@ -288,7 +288,9 @@ export class GroupStore {
     if (!target) return undefined;
     const pending = (p.pendingAliases ?? []).filter((a) => a.name.trim().toLowerCase() !== target);
     this.seeAlias(guildId, userId, name); // 加进别名表（内部会持久化）
-    return this.update(guildId, { pendingAliases: pending });
+    // confirm 过的别名也加入忽略池，digest 不再重复建议
+    const ignored = Array.from(new Set([...(p.ignoredAliasNames ?? []), target]));
+    return this.update(guildId, { pendingAliases: pending, ignoredAliasNames: ignored });
   }
 
   /** 忽略一条别名建议：仅从待确认列表移除，不写入别名表 */
@@ -297,7 +299,9 @@ export class GroupStore {
     if (!p) return undefined;
     const target = (name || '').trim().toLowerCase();
     const pending = (p.pendingAliases ?? []).filter((a) => a.name.trim().toLowerCase() !== target);
-    return this.update(guildId, { pendingAliases: pending });
+    // ignore 的别名加入忽略池，digest 不再重复建议
+    const ignored = Array.from(new Set([...(p.ignoredAliasNames ?? []), target]));
+    return this.update(guildId, { pendingAliases: pending, ignoredAliasNames: ignored });
   }
 
   /**

@@ -119,6 +119,8 @@ export interface BotContext {
     has(name: string): boolean;
     call(name: string, args: any): Promise<unknown>;
   };
+  /** 直接调用当前激活的大模型（插件生成内容用，不走人格对话） */
+  complete?(prompt: string, opts?: { system?: string; temperature?: number; maxTokens?: number }): Promise<string>;
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'debug';
@@ -127,6 +129,8 @@ export interface NewBotPlugin {
   id: string;
   name: string;
   description?: string;
+  /** 启用后追加到系统提示词的内容（用于给模型加能力/规则，不需要拦截消息） */
+  systemPrompt?: string;
   setup(ctx: BotContext): Promise<void> | void;
   onMessage?(msg: ChatMessage, ctx: BotContext): Promise<BotReply | string | boolean | null | void>;
   destroy?(): Promise<void> | void;
@@ -196,6 +200,8 @@ export interface GroupProfile {
   aliases?: Record<string, string[]>;
   /** LLM 从聊天里抽到的非正式别名建议（如"老王"），需人工确认后才进 aliases，绝不自动合并身份 */
   pendingAliases?: PendingAlias[];
+  /** 人工拒绝过（ignore 或 confirm）的别名名字（小写去重数组），digest 时不再重复建议 */
+  ignoredAliasNames?: string[];
   /** 从 QQ「群基本信息」接口拉到的官方资料（自动填充群名、分类、标签、人数） */
   groupInfo?: {
     name: string;

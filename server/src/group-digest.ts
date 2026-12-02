@@ -91,9 +91,17 @@ export class GroupDigest {
       }
       const jargon = await this.enrichJargon(sanitizeJargon(parsed?.jargon), p.topics ?? []);
       // D：抽取非正式别名建议，只写入 pendingAliases 待人工确认，绝不自动合并身份
+      // 已被人工 ignore / confirm 过的别名名（ignoredAliasNames）永远不再被建议
+      const ignored = new Set([...(p.ignoredAliasNames ?? []), ...Object.values(p.aliases ?? {}).flat().map((a) => a.trim().toLowerCase())]);
       const byName = new Map<string, PendingAlias>();
-      for (const a of p.pendingAliases ?? []) byName.set(a.name.trim().toLowerCase(), a);
-      for (const a of sanitizeAliases(parsed?.aliases)) byName.set(a.name.trim().toLowerCase(), a);
+      for (const a of p.pendingAliases ?? []) {
+        const key = a.name.trim().toLowerCase();
+        if (!ignored.has(key)) byName.set(key, a);
+      }
+      for (const a of sanitizeAliases(parsed?.aliases)) {
+        const key = a.name.trim().toLowerCase();
+        if (!ignored.has(key)) byName.set(key, a);
+      }
       const pendingAliases = [...byName.values()].sort((a, b) => b.at - a.at).slice(0, 20);
       const at = Date.now();
 

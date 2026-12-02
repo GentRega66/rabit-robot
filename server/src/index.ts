@@ -16,6 +16,18 @@ import { discoverModels, chat, embed } from './llm-provider.js';
 import { synthesize } from './tts.js';
 import { usageReport, type UsageRange } from './usage.js';
 import { GitSyncer } from './sync.js';
+import {
+  BOT_ID,
+  IS_MANAGER,
+  listBots,
+  createBot,
+  startBot,
+  stopBot,
+  removeBot,
+  autoStartBots,
+  findCredentialConflict,
+  type SyncKey,
+} from './bots.js';
 
 const app = express();
 app.use(cors());
@@ -28,6 +40,11 @@ wss.on('error', () => { /* 实际处理见下方 server.on('error') */ });
 logger.attach(wss);
 
 let config = loadConfig();
+// 多机器人：子进程由管理器分配端口，env 优先级高于配置文件
+if (process.env.RABBIT_PORT) {
+  const p = Number(process.env.RABBIT_PORT);
+  if (Number.isFinite(p) && p > 0) config.server.port = p;
+}
 let engine = new NewBotEngine(config);
 const syncer = new GitSyncer(() => engine, () => config);
 
@@ -70,6 +87,23 @@ app.post('/api/config', async (req, res) => {
     if (incoming.dsh.secret?.includes('●')) incoming.dsh.secret = config.dsh.secret;
     if (incoming.sync?.token?.includes('●')) incoming.sync.token = config.sync?.token ?? '';
     if (incoming.tts?.fish?.apiKey?.includes('●')) incoming.tts.fish.apiKey = config.tts.fish.apiKey;
+
+    // === 强制校验：AppID / AppSecret 不能与其它机器人相同 ===
+    const appId = String(incoming.qq.appId ?? '').trim();
+    const appSecret = String(incoming.qq.appSecret ?? '').trim();
+    if (!appId || !appSecret) {
+      return res.status(400).json({ ok: false, error: 'AppID 和 AppSecret 不能为空' });
+    }
+    const conflict = findCredentialConflict(appId, appSecret, BOT_ID);
+    if (conflict) {
+      const msg = conflict.field === 'appId'
+        ? `AppID 与机器人「${conflict.botName}」重复，同一个机器人不能接入两个配置`
+        : `AppSecret 与机器人「${conflict.botName}」重复，同一个机器人不能接入两个配置`;
+      console.error(`[config:POST] ❌ 凭据冲突: ${msg}`);
+      return res.status(400).json({ ok: false, error: msg });
+    }
+    incoming.qq.appId = appId;
+    incoming.qq.appSecret = appSecret;
 
     config = incoming;
     saveConfig(config);
@@ -255,6 +289,71 @@ app.get('/api/usage', (req, res) => {
   res.json(usageReport(range));
 });
 
+// ---------- 多机器人管理 ----------
+app.get('/api/bot-info', (_req, res) => {
+  res.json({
+    botId: BOT_ID,
+    port: config.server.port,
+    name: config.persona?.name ?? '',
+    canManage: IS_MANAGER,
+  });
+});
+
+app.get('/api/bots', async (_req, res) => {
+  try {
+    res.json({ ok: true, canManage: IS_MANAGER, selfId: BOT_ID, bots: await listBots() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/bots', async (req, res) => {
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台创建' });
+  try {
+    const b = req.body ?? {};
+    const result = await createBot({
+      name: String(b.name ?? ''),
+      appId: String(b.appId ?? ''),
+      appSecret: String(b.appSecret ?? ''),
+      sourceBotId: b.sourceBotId ? String(b.sourceBotId) : '',
+      sync: Array.isArray(b.sync) ? (b.sync as SyncKey[]) : [],
+    });
+    res.json({ ok: true, bot: result.entry, url: result.url });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/bots/:id/start', async (req, res) => {
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  try {
+    const ok = await startBot(req.params.id);
+    res.json({ ok, bots: await listBots() });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/bots/:id/stop', async (req, res) => {
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  try {
+    await stopBot(req.params.id);
+    res.json({ ok: true, bots: await listBots() });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete('/api/bots/:id', async (req, res) => {
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  try {
+    await removeBot(req.params.id);
+    res.json({ ok: true, bots: await listBots() });
+  } catch (err: any) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
 app.post('/api/compile-persona', (req, res) => {
   try {
     const persona = normalizePersona(req.body);
@@ -262,6 +361,158 @@ app.post('/api/compile-persona', (req, res) => {
     res.json({ prompt, length: prompt.length });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ---------- AI 人格解析：用户输入自由文本 → LLM 总结为结构化 Persona ----------
+const PERSONA_PARSE_PROMPT = `你是一个人格配置解析器。用户会给你一段完整的、描述某个角色/人格的自由文本（可能是小说角色设定、游戏角色卡、原创角色介绍、或者随便一段"我想要一个怎样的机器人"的描述）。
+
+请从这段文本中提取关键信息，输出一个 JSON 对象，严格符合下面的 schema。输出必须是纯 JSON，不要包裹在 markdown 代码块中，不要加任何解释性文字。
+
+schema 各字段说明：
+- name: 角色名字
+- age: 年龄感描述（可以是"外表像 XX 岁"或具体数字或"永远年轻"等）
+- gender: 只能是 "女" 或 "男" 或 "无性" 或 "可切换"
+- species: 物种/身份设定，比如"人类"/"精灵"/"AI"/"恶魔"/"机器猫"
+- oneLineIntro: 一句话自我介绍，让别人一听就知道是谁
+- traits: 性格五维，每项 1-10 的整数
+  - openness: 开放性（1→保守务实 / 10→跳脱爱幻想）
+  - agreeableness: 宜人性（1→毒舌冷淡 / 10→温柔体贴）
+  - extroversion: 外向性（1→安静少言 / 10→主动搭话）
+  - conscientiousness: 尽责性（1→随性迷糊 / 10→严谨靠谱）
+  - neuroticism: 神经质（1→淡定从容 / 10→敏感脆弱）
+- speech: 说话风格
+  - tone: 语气总描述，越具体越好
+  - prefixes: 句首口头禅数组（空字符串不允许）
+  - suffixes: 句尾口头禅数组
+  - emoticons: 常用颜文字/表情数组
+  - forbiddenWords: 禁止出现的词数组（没有就空数组）
+  - languageMix: 只能是 "pure-cn" | "cn-japanese" | "cn-english" | "cn-mixed"
+- rules: 行为规则
+  - maxReplyLength: 单条回复字数上限，100-800 之间的整数
+  - alwaysUseEmoji: boolean
+  - addressByUsername: boolean
+  - canTellDirtyJokes: boolean
+  - sensitiveTopicStrategy: "拒绝" | "中立" | "随便聊"
+  - fallbacks: 不知道怎么回答时的兜底回复数组（至少 2 条）
+- relationship: 关系设定
+  - groupRole: 在群里的身份，比如"大家的妹妹"/"吐槽役"/"群学霸"
+  - attitudeToUsers: 对用户的态度描述
+  - greetings: 打招呼模板数组（至少 2 条，要有个性）
+  - farewells: 告别模板数组（至少 2 条）
+- backstory: 背景故事，一段完整的描述（至少 100 字），包含角色的来历、经历、喜好、目标等
+- examples: 示例对话数组（3-6 组），每组有 user（用户说的话）和 bot（角色的回复）。这部分直接影响模型模仿效果，要让对话自然、符合角色语气。
+
+如果原文没有某个信息，就根据描述推导一个合理的默认值，而不是留空。特别注意：
+1. 输出必须是合法 JSON，所有字符串用双引号
+2. 数组至少要有合理的元素（空数组只允许 forbiddenWords）
+3. examples 里的 bot 回复要体现角色的说话风格（用上文提取的 prefixes/suffixes/emoticons/tone）
+4. traits 的 5 个维度要互相匹配，符合角色整体气质
+
+现在解析下面的人格文本：
+
+--- USER TEXT START ---
+`;
+const PERSONA_PARSE_PROMPT_END = `
+--- USER TEXT END ---
+
+请输出 JSON 对象（只有 JSON，不要其它内容）：`;
+
+app.post('/api/persona/parse', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const text = String(body.text ?? '').trim();
+    if (!text) {
+      return res.status(400).json({ ok: false, error: '人格文本不能为空' });
+    }
+
+    // 收集可用的 provider：先放当前激活的，再放其他备用的
+    const activeProviderId = config.activeLLM.providerId;
+    const activeModelId = config.activeLLM.modelId;
+    const availableProviders = config.providers
+      .filter((p) => p.apiKey)
+      .filter((p) => p.protocol === 'openai-chat' || p.protocol === 'openai-response');
+    if (!availableProviders.length) {
+      return res.status(400).json({ ok: false, error: '未配置可用的 LLM Provider（缺少 API Key 或协议不支持）' });
+    }
+    // 把 active 的放到第一个
+    availableProviders.sort((a, b) => (a.id === activeProviderId ? -1 : b.id === activeProviderId ? 1 : 0));
+
+    const systemPrompt = PERSONA_PARSE_PROMPT + text + PERSONA_PARSE_PROMPT_END;
+
+    // 依次尝试每个 provider，优先用 activeLLM 对应的 modelId
+    let lastErr: any = null;
+    let raw = '';
+    let usedProvider = availableProviders[0];
+    let usedModel = activeModelId;
+
+    for (const provider of availableProviders) {
+      // 该 provider 有配置自己的 models 列表，优先从中选 activeModelId，否则挑第一个
+      const modelIds = (provider.models && provider.models.length)
+        ? provider.models.map((m) => m.id)
+        : [activeModelId];
+      const modelToTry = modelIds.includes(activeModelId) ? activeModelId : modelIds[0];
+
+      try {
+        logger.info(`[persona-parse] 尝试 provider=${provider.id} model=${modelToTry}`);
+        raw = await chat(provider, {
+          model: modelToTry,
+          messages: [{ role: 'system', content: systemPrompt }],
+          max_tokens: 4000,
+          temperature: 0.3,
+        });
+        usedProvider = provider;
+        usedModel = modelToTry;
+        lastErr = null;
+        break;
+      } catch (e: any) {
+        lastErr = e;
+        logger.warn(`[persona-parse] provider=${provider.id} 失败: ${e?.message ?? e}`);
+        continue;
+      }
+    }
+
+    if (lastErr) {
+      return res.status(500).json({
+        ok: false,
+        error: `所有可用模型都调用失败：${lastErr.message}`,
+      });
+    }
+
+    // 清洗返回：去除 markdown 代码块包裹
+    raw = raw.trim();
+    const codeBlockMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+    if (codeBlockMatch) raw = codeBlockMatch[1].trim();
+
+    // 尝试找第一个 { 到最后一个 } 之间的内容
+    const firstBrace = raw.indexOf('{');
+    const lastBrace = raw.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+      raw = raw.slice(firstBrace, lastBrace + 1);
+    }
+
+    let persona;
+    try {
+      persona = JSON.parse(raw);
+    } catch (parseErr: any) {
+      logger.warn(`[persona-parse] JSON 解析失败，raw 前 200 字符: ${raw.slice(0, 200)}`);
+      return res.status(400).json({
+        ok: false,
+        error: 'AI 返回的内容不是合法 JSON，请重试或换一段更清晰的人格文本',
+        rawPreview: raw.slice(0, 500),
+      });
+    }
+
+    const normalized = normalizePersona(persona);
+
+    res.json({
+      ok: true,
+      persona: normalized,
+      model: `${usedProvider.id}:${usedModel}`,
+    });
+  } catch (err: any) {
+    logger.error('[persona-parse] error:', err.message);
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 
@@ -821,11 +1072,25 @@ server.listen(config.server.port, config.server.host, async () => {
     logger.warn('[api] 写入 pid 文件失败', err);
   }
 
+  // 启动前的凭据兜底校验：手工复制配置时也要拦住
+  const startupConflict = findCredentialConflict(config.qq.appId, config.qq.appSecret, BOT_ID);
+  if (startupConflict) {
+    logger.error(
+      `[bots] 凭据冲突：${startupConflict.field === 'appId' ? 'AppID' : 'AppSecret'} 与机器人「${startupConflict.botName}」相同，已阻止连接 QQ，请在配置页修改`,
+    );
+  } else {
+    try {
+      await engine.start();
+      syncer.start();
+    } catch (err) {
+      logger.error('[engine] 启动失败', err);
+    }
+  }
+
   try {
-    await engine.start();
-    syncer.start();
+    await autoStartBots();
   } catch (err) {
-    logger.error('[engine] 启动失败', err);
+    logger.warn('[bots] 从机器人自动启动失败', err);
   }
 
   // 打包版启动时自动打开控制台

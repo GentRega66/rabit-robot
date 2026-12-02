@@ -12,6 +12,7 @@ import { describeImages, imageToDataUrl } from './vision.js';
 import type { InnerLife } from './inner-life.js';
 import type { KnowledgeBase } from './knowledge.js';
 import type { MediaLibrary } from './media-library.js';
+import type { PluginManager } from './plugin-manager.js';
 
 /**
  * 跨群召回时默认拦截的敏感词（财务 / 健康 / 情感 / 身份等隐私话题）。
@@ -42,6 +43,7 @@ export class LocalLLMAdapter implements ChatAdapter {
     private inner?: InnerLife,
     private knowledge?: KnowledgeBase,
     private media?: MediaLibrary,
+    private plugins?: PluginManager,
   ) {}
 
   private getActiveLLM(): { provider: LLMProvider; modelId: string } | null {
@@ -50,6 +52,23 @@ export class LocalLLMAdapter implements ChatAdapter {
     const modelId = this.config.activeLLM.modelId || provider.models[0]?.id;
     if (!modelId) return null;
     return { provider, modelId };
+  }
+
+  /**
+   * 主模型 + 备用模型候选列表：主 provider 失败时（中转站敏感词拦截、网络抖动、
+   * 额度耗尽等）自动换下一个配了 key 的 provider，避免机器人直接哑火。
+   */
+  private llmCandidates(): Array<{ provider: LLMProvider; modelId: string }> {
+    const active = this.getActiveLLM();
+    if (!active) return [];
+    const list = [active];
+    for (const p of this.config.providers) {
+      if (p.id === active.provider.id || !p.apiKey) continue;
+      // 有同名模型优先沿用，否则用该 provider 的第一个模型
+      const modelId = p.models.find((m) => m.id === active.modelId)?.id ?? p.models[0]?.id;
+      if (modelId) list.push({ provider: p, modelId });
+    }
+    return list;
   }
 
   /** native 模式：把消息里的图片下载成 data URL，随本次请求一起发给主模型 */
@@ -219,6 +238,10 @@ export class LocalLLMAdapter implements ChatAdapter {
     const innerBlock = this.inner?.recall(msg.content, key) ?? '';
     if (innerBlock) systemPrompt = `${systemPrompt}\n\n${innerBlock}`;
 
+    // ===== 4.2 插件能力（例如地狱笑话模式） =====
+    const pluginBlock = this.plugins?.systemPromptBlock ?? '';
+    if (pluginBlock) systemPrompt = `${systemPrompt}\n\n${pluginBlock}`;
+
     // ===== 4.5 群聊里区分不同的人 + 最近的聊天上下文 =====
     if (isGroupChat) {
       systemPrompt += `\n\n# 群聊记录格式
@@ -259,11 +282,11 @@ ${lines}`;
         ? { role: 'user', content: [{ type: 'text', text: userContent || '（发了张图片）' }, ...nativeParts] }
         : { role: 'user', content: userContent };
 
-      const callLLM = (msgs: any[]) =>
+      const callLLM = (target: { provider: LLMProvider; modelId: string }, msgs: any[]) =>
         tools.length
           ? chatWithTools(
-            llm.provider,
-            { model: llm.modelId, messages: msgs, max_tokens: 400, temperature: 0.95 },
+            target.provider,
+            { model: target.modelId, messages: msgs, max_tokens: 400, temperature: 0.95 },
             tools,
             (name, args) => {
               if (ctx.builtinTools?.has(name)) return ctx.builtinTools.call(name, args);
@@ -271,27 +294,44 @@ ${lines}`;
               throw new Error(`未知工具：${name}`);
             },
           )
-          : chat(llm.provider, { model: llm.modelId, messages: msgs, max_tokens: 120, temperature: 0.95 });
+          : chat(target.provider, { model: target.modelId, messages: msgs, max_tokens: 120, temperature: 0.95 });
 
-      let raw: string;
-      try {
-        raw = await callLLM([
-          { role: 'system', content: systemPrompt },
-          ...session,
-          userMessage,
-        ]);
-      } catch (e: any) {
-        if (!nativeParts.length) throw e;
-        // 主模型不支持多模态时退回「图片转述」，保证还能回话
-        logger.warn(`[adapter:local] 图片直传失败（${String(e?.message ?? e).slice(0, 80)}），退回图片转述`);
-        const descs = await describeImages(this.config, msg.images);
-        const text = `${userContent} ${descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')}`.trim();
-        raw = await callLLM([
-          { role: 'system', content: systemPrompt },
-          ...session,
-          { role: 'user', content: text },
-        ]);
+      // 主模型失败（敏感词拦截 / 网络抖动 / 额度）→ 依次试备用 provider，避免直接哑火
+      const candidates = this.llmCandidates();
+      let raw = '';
+      let succeeded = false;
+      let lastErr: any;
+      for (const cand of candidates) {
+        try {
+          try {
+            raw = await callLLM(cand, [
+              { role: 'system', content: systemPrompt },
+              ...session,
+              userMessage,
+            ]);
+          } catch (e: any) {
+            if (!nativeParts.length) throw e;
+            // 主模型不支持多模态时退回「图片转述」，保证还能回话
+            logger.warn(`[adapter:local] 图片直传失败（${String(e?.message ?? e).slice(0, 80)}），退回图片转述`);
+            const descs = await describeImages(this.config, msg.images);
+            const text = `${userContent} ${descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')}`.trim();
+            raw = await callLLM(cand, [
+              { role: 'system', content: systemPrompt },
+              ...session,
+              { role: 'user', content: text },
+            ]);
+          }
+          if (cand.provider.id !== llm.provider.id) {
+            logger.warn(`[adapter:local] 主模型不可用，已改用备用模型 ${cand.provider.id}/${cand.modelId}`);
+          }
+          succeeded = true;
+          break;
+        } catch (e: any) {
+          lastErr = e;
+          logger.warn(`[adapter:local] ${cand.provider.id}/${cand.modelId} 失败: ${String(e?.message ?? e).slice(0, 120)}`);
+        }
       }
+      if (!succeeded) throw lastErr ?? new Error('所有 LLM provider 均失败');
       const answer = sanitizeReply(raw);
 
       if (!answer) return null;

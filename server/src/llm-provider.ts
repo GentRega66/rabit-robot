@@ -202,6 +202,23 @@ export interface ChatOptions {
   temperature?: number;
 }
 
+/**
+ * 中转站/网关偶发连接被重置时（日志表现为 "fetch failed"），
+ * 重试 2 次能救回大部分请求；HTTP 错误（4xx/5xx）不重试，直接抛给上层。
+ */
+async function fetchWithRetry(url: string, init: RequestInit, retries = 2): Promise<Response> {
+  let lastErr: unknown;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      lastErr = e;
+      if (i < retries) await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
   let r: RawCall;
   switch (p.protocol) {
@@ -410,7 +427,7 @@ export async function chatWithTools(
     };
 
     requests++;
-    const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    const resp = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(body) });
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
       throw new Error(`${resp.status}: ${text.slice(0, 300)}`);
@@ -471,7 +488,7 @@ async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
     authorization: `Bearer ${p.apiKey}`,
   };
 
-  const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+  const resp = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(body) });
   if (!resp.ok) {
     const body = await resp.text().catch(() => '');
     throw new Error(`${resp.status}: ${body.slice(0, 300)}`);

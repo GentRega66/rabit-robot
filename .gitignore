@@ -14,6 +14,8 @@ release/
 
 # ===== local config with real keys =====
 server/config.local.yaml
+# 多机器人：每个机器人的配置与数据都含密钥
+server/bots/
 
 # ===== local data (Mem0 SQLite, group store) =====
 data/
