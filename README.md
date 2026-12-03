@@ -700,7 +700,7 @@ rabbit-robot/
 
 - 新增 `Dockerfile`、`docker-compose.yml`、`.dockerignore`：多阶段构建，`better-sqlite3` 在镜像内重新编译，配置与数据全部挂载持久化，自带健康检查。
 
-更早的细节见 Git 提交历史。
+更早版本（含 0.2.0）的详细更新内容见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，更早的细节见 Git 提交历史。
 
 ## 11. 许可
 
