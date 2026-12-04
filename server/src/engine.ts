@@ -255,7 +255,8 @@ export class NewBotEngine {
   private buildProactivePrompt(key: string, transcript: string): string {
     const parts = [compilePersona(this.config.persona)];
     const groupBlock = this.groupStore.compilePromptSection(key);
-    if (groupBlock) parts.push(groupBlock);
+    const maxGroup = this.config.group?.maxBlockChars ?? 1500;
+    if (groupBlock) parts.push(groupBlock.length > maxGroup ? groupBlock.slice(0, maxGroup - 15) + '\n…（群块太长已截断）' : groupBlock);
     const moodBlock = this.mood.compilePrompt(key);
     if (moodBlock) parts.push(moodBlock);
     parts.push(`# 最近群里的聊天\n${transcript}`);

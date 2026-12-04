@@ -440,6 +440,10 @@ export interface InnerConfig {
   reflectIntervalMinutes: number;
   /** 核心记忆上限，满了先淘汰情绪强度最低的 */
   maxCoreMemories: number;
+  /** recall() 语义召回核心记忆时取前多少条 */
+  coreMemoryTopK: number;
+  /** recall() 返回的整个 innerBlock 总字节上限 */
+  recallMaxChars: number;
   /** 反思用的模型，空 = 跟主模型 */
   modelId: string;
   /** 允许在群里翻日记的 QQ openid（私聊默认可用；留空 = 群里谁都不能看） */
@@ -454,6 +458,13 @@ export interface ReplyConfig {
   probability: number;
   /** 提到这些词必定接话（人设名字会自动算在内） */
   keywords: string[];
+  /** 群聊历史注入（Token 优化：越小组越省 tokens） */
+  transcript: {
+    /** 注入 system prompt 的最近群聊条数（小于本地 transcript 存储的 20 条） */
+    maxLines: number;
+    /** 单条最大字符数 */
+    lineMaxChars: number;
+  };
 }
 
 // ================== 知识库 ==================
@@ -483,6 +494,8 @@ export interface BotConfig {
   reply: ReplyConfig;
   /** 知识库：文档检索 + 话题标签 */
   knowledge: KnowledgeConfig;
+  /** 群聊相关（Token 优化等） */
+  group: { maxBlockChars: number };
   proactive: ProactiveConfig;
   vision: VisionConfig;
   tts: TtsConfig;

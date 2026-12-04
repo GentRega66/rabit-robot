@@ -14,6 +14,12 @@ import type { KnowledgeBase } from './knowledge.js';
 import type { MediaLibrary } from './media-library.js';
 import type { PluginManager } from './plugin-manager.js';
 
+/** 按字符长度截断；超出时追加省略标记 */
+function truncate(s: string, max: number, tail = '…（已截断）'): string {
+  if (s.length <= max) return s;
+  return s.slice(0, Math.max(10, max - tail.length)) + tail;
+}
+
 /**
  * 跨群召回时默认拦截的敏感词（财务 / 健康 / 情感 / 身份等隐私话题）。
  * 只拦截「来自其他群」的记忆，本群内的记忆不受影响。
@@ -126,9 +132,12 @@ export class LocalLLMAdapter implements ChatAdapter {
     const persona = profile?.personaOverride ?? normalizePersona(this.config.persona as any);
     let systemPrompt = compilePersona(persona, { media: this.config.media.enabled });
 
-    // ===== 2. 群配置 =====
+    // ===== 2. 群配置（印象 / 黑话 / 称呼规则）——总长度截断由 group.maxBlockChars 控制 =====
     const groupBlock = key ? this.groupStore?.compilePromptSection(key) ?? '' : '';
-    if (groupBlock) systemPrompt = `${systemPrompt}\n\n${groupBlock}`;
+    if (groupBlock) {
+      const maxGroup = this.config.group?.maxBlockChars ?? 1500;
+      systemPrompt = `${systemPrompt}\n\n${truncate(groupBlock, maxGroup, '…（群块太长已截断）')}`;
+    }
 
     // ===== 2.5 图片 / 表情包能力 =====
     // 关闭时明确禁止输出图片标记；开启时给出群内素材候选，由模型自己判断要不要发。
@@ -253,9 +262,11 @@ export class LocalLLMAdapter implements ChatAdapter {
 正在跟你说话的人（记录里显示为「${speaker}」）应当称呼为「${address}」，按这个称呼叫他，不要用昵称。`;
       }
       if (recent.length) {
+        const maxLines = this.config.reply?.transcript?.maxLines ?? 10;
+        const lineMax = this.config.reply?.transcript?.lineMaxChars ?? 120;
         const lines = recent
-          .slice(-10)
-          .map((l) => `[${profile?.nicknames?.[l.userId] || l.username}] ${l.content.slice(0, 120)}`)
+          .slice(-maxLines)
+          .map((l) => `[${profile?.nicknames?.[l.userId] || l.username}] ${l.content.slice(0, lineMax)}`)
           .join('\n');
         systemPrompt += `\n\n# 最近群里在聊（用来理解上下文，不要复述、不要总结）
 ${lines}`;

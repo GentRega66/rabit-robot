@@ -62,12 +62,21 @@ export const schema = z.object({
     mode: z.enum(['diving', 'active']).default('diving'),
     probability: z.number().min(0).max(1).default(0.08),
     keywords: z.array(z.string()).default([]),
-  }).default({ mode: 'diving', probability: 0.08, keywords: [] }),
+    /** Token 优化：注入 system prompt 的最近群聊消息条数（botConfig 里 transcript 存 20 条，但注入只取这里的值） */
+    transcript: z.object({
+      maxLines: z.number().min(2).max(30).default(10),
+      lineMaxChars: z.number().min(20).max(300).default(120),
+    }).default({ maxLines: 10, lineMaxChars: 120 }),
+  }).default({ mode: 'diving', probability: 0.08, keywords: [], transcript: { maxLines: 10, lineMaxChars: 120 } }),
   knowledge: z.object({
     enabled: z.boolean().default(true),
     topK: z.number().min(1).max(10).default(3),
     maxChars: z.number().min(150).max(1500).default(500),
   }).default({ enabled: true, topK: 3, maxChars: 500 }),
+  group: z.object({
+    /** 群聊印象 / 黑话 / 称呼规则等 compilePromptSection 拼出的群块总字节上限 */
+    maxBlockChars: z.number().min(100).max(5000).default(1500),
+  }).default({ maxBlockChars: 1500 }),
   proactive: z.object({
     enabled: z.boolean().default(true),
     checkIntervalMinutes: z.number().min(1).max(120).default(10),
@@ -199,6 +208,10 @@ export const schema = z.object({
     subconscious: z.boolean().default(true),
     reflectIntervalMinutes: z.number().min(1).max(120).default(5),
     maxCoreMemories: z.number().min(20).max(1000).default(200),
+    /** recall() 语义召回核心记忆时取前多少条（不再硬编码） */
+    coreMemoryTopK: z.number().min(1).max(15).default(6),
+    /** recall() 返回的整个 innerBlock 总字节上限（超出时从尾部丢段，避免一次性拼进太多） */
+    recallMaxChars: z.number().min(100).max(8000).default(1500),
     modelId: z.string().default(''),
     readerIds: z.array(z.string()).default([]),
   }).default({
@@ -209,6 +222,8 @@ export const schema = z.object({
     subconscious: true,
     reflectIntervalMinutes: 5,
     maxCoreMemories: 200,
+    coreMemoryTopK: 6,
+    recallMaxChars: 1500,
     modelId: '',
     readerIds: [],
   }),

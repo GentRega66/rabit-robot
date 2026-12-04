@@ -78,8 +78,10 @@ const emptyConfig: BotConfig = {
     mode: 'diving' as const,
     probability: 0.08,
     keywords: [],
+    transcript: { maxLines: 10, lineMaxChars: 120 },
   },
   knowledge: { enabled: true, topK: 3, maxChars: 500 },
+  group: { maxBlockChars: 1500 },
   proactive: {
     enabled: true,
     checkIntervalMinutes: 10,
@@ -135,6 +137,8 @@ const emptyConfig: BotConfig = {
     subconscious: true,
     reflectIntervalMinutes: 5,
     maxCoreMemories: 200,
+    coreMemoryTopK: 6,
+    recallMaxChars: 1500,
     modelId: '',
     readerIds: [],
   },
@@ -145,7 +149,7 @@ const emptyConfig: BotConfig = {
   sync: { enabled: false, remote: '', branch: 'main', username: '', token: '', autoPush: false, pushIntervalMinutes: 60, lastSyncAt: 0, lastStatus: 'idle', lastMessage: '' },
 };
 
-type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'tts' | 'media' | 'persona' | 'mem0' | 'interact' | 'inner' | 'dsh' | 'plugins' | 'sync' | 'advanced';
+type TabId = 'mode' | 'qq' | 'llm' | 'embedder' | 'vision' | 'tts' | 'media' | 'persona' | 'mem0' | 'interact' | 'inner' | 'performance' | 'dsh' | 'plugins' | 'sync' | 'advanced';
 
 interface DshToolStatus {
   enabled: boolean;
@@ -173,6 +177,7 @@ const TABS: { id: TabId; label: string; icon: IconName; hint: (c: BotConfig) => 
   { id: 'mem0',     label: '记忆',     icon: 'memories', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
   { id: 'interact', label: '互动',     icon: 'heart', hint: (c) => `${c.reply?.mode === 'active' ? '活跃' : '潜水'}${c.reply?.mode === 'active' ? '' : ` ${Math.round((c.reply?.probability ?? 0) * 100)}%`} · 情绪${c.mood.enabled ? '开' : '关'} · 主动搭话${c.proactive.enabled ? '开' : '关'}` },
   { id: 'inner',    label: '内心',     icon: 'inner', hint: (c) => (c.inner.enabled ? `日记${c.inner.diary ? '开' : '关'} · 进化${c.inner.evolution ? '开' : '关'}` : '未启用') },
+  { id: 'performance', label: '性能/Token', icon: 'cpu', hint: (c) => `群历史${c.reply?.transcript?.maxLines ?? 10}条·内心${c.inner?.recallMaxChars ?? 1500}字·群块${c.group?.maxBlockChars ?? 1500}字` },
   { id: 'dsh',      label: 'DSH 转发', icon: 'globe', hint: (c) => (c.mode === 'dsh' ? (c.dsh.endpoint ? '已填写' : '未填写') : '—') },
   { id: 'plugins',  label: '插件',     icon: 'plugins', hint: (c) => `${c.plugins.enable.length} 个启用` },
   { id: 'sync',     label: '同步仓库', icon: 'globe', hint: (c) => (c.sync?.remote ? `${c.sync.branch} · ${c.sync.remote.split(':').pop() ?? c.sync.remote}` : '未配置') },
@@ -233,6 +238,11 @@ export default function Config() {
     setCfg((c) => ({ ...c, mood: { ...c.mood, [k]: v } }));
   const setReply = <K extends keyof BotConfig['reply']>(k: K, v: BotConfig['reply'][K]) =>
     setCfg((c) => ({ ...c, reply: { ...c.reply, [k]: v } }));
+  const setReplyTranscript = <K extends keyof NonNullable<BotConfig['reply']['transcript']>>(
+    k: K, v: NonNullable<BotConfig['reply']['transcript']>[K],
+  ) => setCfg((c) => ({ ...c, reply: { ...c.reply, transcript: { ...c.reply.transcript, [k]: v } } }));
+  const setGroup = <K extends keyof BotConfig['group']>(k: K, v: BotConfig['group'][K]) =>
+    setCfg((c) => ({ ...c, group: { ...c.group, [k]: v } }));
   const setProactive = <K extends keyof BotConfig['proactive']>(k: K, v: BotConfig['proactive'][K]) =>
     setCfg((c) => ({ ...c, proactive: { ...c.proactive, [k]: v } }));
   const setVision = <K extends keyof BotConfig['vision']>(k: K, v: BotConfig['vision'][K]) =>
@@ -662,6 +672,9 @@ export default function Config() {
           <InteractTab cfg={cfg} setMood={setMood} setReply={setReply} setProactive={setProactive} />
         )}
         {active === 'inner' && <InnerConfigTab cfg={cfg} setInner={setInner} />}
+        {active === 'performance' && (
+          <PerformanceTab cfg={cfg} setReplyTranscript={setReplyTranscript} setGroup={setGroup} setInner={setInner} />
+        )}
         {active === 'dsh' && <DSHTab cfg={cfg} setDSH={setDSH} err={errors} test={testResult.dsh} onTest={testDSH} />}
         {active === 'plugins' && <PluginsTab cfg={cfg} setPlugins={setPlugins} setDshPlugins={setDshPlugins} onAdd={addPlugin} />}
         {active === 'sync' && (
@@ -2078,6 +2091,120 @@ function InnerConfigTab({
             安装包运行时数据目录是 <code className="bg-white/70 px-1 rounded">%APPDATA%\RabbitRobot\data</code>，
             卸载也不会删除，直接备份这个目录即可迁移。
           </p>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function PerformanceTab({
+  cfg, setReplyTranscript, setGroup, setInner,
+}: {
+  cfg: BotConfig;
+  setReplyTranscript: <K extends keyof NonNullable<BotConfig['reply']['transcript']>>(
+    k: K, v: NonNullable<BotConfig['reply']['transcript']>[K],
+  ) => void;
+  setGroup: <K extends keyof BotConfig['group']>(k: K, v: BotConfig['group'][K]) => void;
+  setInner: <K extends keyof BotConfig['inner']>(k: K, v: BotConfig['inner'][K]) => void;
+}) {
+  const t = cfg.reply.transcript;
+  const g = cfg.group;
+  const inner = cfg.inner;
+  // 粗略估算：1 个汉字 ≈ 1.5 token；用来给用户直观感受
+  const transcriptEstTokens = Math.round((t.maxLines * t.lineMaxChars) * 1.5);
+  const groupEstTokens = Math.round(g.maxBlockChars * 1.5);
+  const innerEstTokens = Math.round(inner.recallMaxChars * 1.5);
+  return (
+    <div className="space-y-6">
+      <Card title="system prompt 注入预算" icon="cpu">
+        <p className="text-sm text-ink-800/60 mb-4">
+          每轮发给模型的 system prompt 里固定块 + 动态块。下面几项是最容易膨胀、也最值得收敛的。
+          调小它们就能明显降低每轮 token 消耗（尤其在群聊密集场景）。
+        </p>
+        <div className="rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          提示：这几个值改完直接生效（保存配置后下一轮就用新值）。
+          按 token 计费的模型，小一点 = 更省钱；上下文窗口紧张，小一点 = 能塞更多真实对话历史。
+        </div>
+      </Card>
+
+      <Card title="群聊历史（transcript）" icon="bubble">
+        <p className="text-sm text-ink-800/60 mb-4">
+          本地存了最近 20 条群聊，但只把下面这个切片注入 system prompt 当"上下文背景"。
+          条数太多时模型反而抓不住重点，单条太长会被图片描述刷屏。
+        </p>
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="注入条数" hint="2-30">
+            <input
+              className="input" type="number" min={2} max={30}
+              value={t.maxLines}
+              onChange={(e) => setReplyTranscript('maxLines', Math.max(2, Math.min(30, +e.target.value)))}
+            />
+          </Field>
+          <Field label="单条最大字符数" hint="20-300">
+            <input
+              className="input" type="number" min={20} max={300}
+              value={t.lineMaxChars}
+              onChange={(e) => setReplyTranscript('lineMaxChars', Math.max(20, Math.min(300, +e.target.value)))}
+            />
+          </Field>
+        </div>
+        <div className="mt-3 text-xs text-ink-800/60">
+          估算 ≈ <b className="text-sky2-600">{transcriptEstTokens}</b> tokens（{t.maxLines}×{t.lineMaxChars}字）。推荐群聊密集时 ≤ 7 × 100。
+        </div>
+      </Card>
+
+      <Card title="群资料块（印象 / 黑话 / 称呼）" icon="persona">
+        <p className="text-sm text-ink-800/60 mb-4">
+          从群档案编译出来的一段"这个群是什么样的"。群越多、印象写得越长，这块就越容易长。
+          超出上限时从尾部截断，会看到末尾标注「…（群块太长已截断）」。
+        </p>
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="群块最大字符数" hint="100-5000">
+            <input
+              className="input" type="number" min={100} max={5000} step={50}
+              value={g.maxBlockChars}
+              onChange={(e) => setGroup('maxBlockChars', Math.max(100, Math.min(5000, +e.target.value)))}
+            />
+          </Field>
+        </div>
+        <div className="mt-3 text-xs text-ink-800/60">
+          估算 ≈ <b className="text-sky2-600">{groupEstTokens}</b> tokens。推荐 ≤ 1200。
+        </div>
+      </Card>
+
+      <Card title="内心生活（recall）" icon="inner">
+        <p className="text-sm text-ink-800/60 mb-4">
+          核心记忆 + 相关日记 + 已批准的进化调整，三块合成一段注入。下面两个值决定"取几条"和"总预算"。
+          总预算超出时优先保留核心记忆，日记/evolution 从尾部切。
+        </p>
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="核心记忆 TopK" hint="1-15">
+            <input
+              className="input" type="number" min={1} max={15}
+              value={inner.coreMemoryTopK}
+              onChange={(e) => setInner('coreMemoryTopK', Math.max(1, Math.min(15, +e.target.value)))}
+            />
+          </Field>
+          <Field label="recall 总上限（字符）" hint="100-8000">
+            <input
+              className="input" type="number" min={100} max={8000} step={50}
+              value={inner.recallMaxChars}
+              onChange={(e) => setInner('recallMaxChars', Math.max(100, Math.min(8000, +e.target.value)))}
+            />
+          </Field>
+        </div>
+        <div className="mt-3 text-xs text-ink-800/60">
+          估算 ≈ <b className="text-sky2-600">{innerEstTokens}</b> tokens。推荐 ≤ 1500。
+        </div>
+      </Card>
+
+      <Card title="参考：其他不可调块（固定 / 已单独控制）" icon="db">
+        <div className="text-xs text-ink-800/70 leading-relaxed space-y-1.5">
+          <p><b>人格 persona</b>：完整注入，是人设还原度的根本，不建议截断。</p>
+          <p><b>mem0 记忆</b>：已经 ownMem topK=5 + relatedMem topK=2，各自单条有长度兜底。</p>
+          <p><b>知识库 knowledge</b>：已经 topK=3 + maxChars=500（在「记忆」Tab）。</p>
+          <p><b>插件 pluginBlock</b>：各插件自己控制长度，通常 ≤ 500 tokens。</p>
+          <p><b>工具 tools</b>：只有工具可用时才注入工具名列表，很短。</p>
         </div>
       </Card>
     </div>

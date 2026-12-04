@@ -58,10 +58,12 @@ export class InnerLife {
 
   recall(query: string, _key?: string): string {
     if (!this.enabled) return '';
+    const cfg = this.config.inner;
     const sections: string[] = [];
 
-    if (this.config.inner.coreMemory) {
-      const memories = this.stores.coreMemory.recall(query, 6);
+    const coreTopK = cfg.coreMemoryTopK ?? 6;
+    if (cfg.coreMemory) {
+      const memories = this.stores.coreMemory.recall(query, coreTopK);
       if (memories.length) {
         sections.push(
           `# 你的核心记忆（你自己以前记下的锚点）\n` +
@@ -71,7 +73,7 @@ export class InnerLife {
       }
     }
 
-    if (this.config.inner.diary && query.trim().length >= 2) {
+    if (cfg.diary && query.trim().length >= 2) {
       const entries = this.stores.diary.search(query, 3);
       if (entries.length) {
         const lines = entries.map((e) => {
@@ -85,15 +87,33 @@ export class InnerLife {
       }
     }
 
-    const accepted = this.stores.evolution.accepted();
-    if (accepted.length) {
-      sections.push(
-        `# 你给自己做过的调整（主人已同意）\n` +
-          accepted.map((n) => `- ${n.trait}：${n.to}`).join('\n'),
-      );
+    if (cfg.evolution) {
+      const accepted = this.stores.evolution.accepted();
+      if (accepted.length) {
+        sections.push(
+          `# 你给自己做过的调整（主人已同意）\n` +
+            accepted.map((n) => `- ${n.trait}：${n.to}`).join('\n'),
+        );
+      }
     }
 
-    return sections.join('\n\n');
+    let out = sections.join('\n\n');
+    const max = cfg.recallMaxChars ?? 1500;
+    if (out.length > max) {
+      // sections 顺序：coreMemory → diary → evolution。核心记忆最重要，优先保留；
+      // 日记/evolution 是背景，不够时从尾部切。
+      out = sections.slice(0, 1).join('\n\n');
+      for (let i = 1; i < sections.length; i++) {
+        const extra = '\n\n' + sections[i];
+        if (out.length + extra.length > max) {
+          const room = Math.max(0, max - out.length - 40);
+          if (room > 30) out += extra.slice(0, room) + '\n…（内心块太长已截断）';
+          break;
+        }
+        out += extra;
+      }
+    }
+    return out;
   }
 
   // ==================== 回复后：反思 ====================

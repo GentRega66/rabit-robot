@@ -121,6 +121,10 @@ export interface ReplyConfig {
   mode: 'diving' | 'active';
   probability: number;
   keywords: string[];
+  transcript: {
+    maxLines: number;
+    lineMaxChars: number;
+  };
 }
 
 export interface ProactiveConfig {
@@ -215,6 +219,8 @@ export interface InnerConfig {
   subconscious: boolean;
   reflectIntervalMinutes: number;
   maxCoreMemories: number;
+  coreMemoryTopK: number;
+  recallMaxChars: number;
   modelId: string;
   readerIds: string[];
 }
@@ -270,6 +276,7 @@ export interface BotConfig {
   mood: MoodConfig;
   reply: ReplyConfig;
   knowledge: KnowledgeConfig;
+  group: { maxBlockChars: number };
   proactive: ProactiveConfig;
   vision: VisionConfig;
   tts: TtsConfig;
