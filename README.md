@@ -647,113 +647,14 @@ rabbit-robot/
 | 0.2.0 | 2026-11-26 | 语音回复（MiMo 复刻 / Fish Audio / Edge 兜底）、Token 用量页、识图与表情包素材库、知识库、定时任务、私有仓库同步、配置页分组优化 |
 | 0.1.0 | 2026-11-24 | 首个公开版本：QQ 机器人、Mem0 记忆、情绪/主动搭话、群聊管理、插件系统、Web 控制台 |
 
-### 0.3.0 更新说明
+### 0.3.0 简述
 
-**Token 优化（全链路可配置 + 硬截断）**
+- **Token 预算可控**：群聊历史（`reply.transcript.maxLines` / `lineMaxChars`）、群资料块（`group.maxBlockChars`）、内心 recall（`inner.coreMemoryTopK` / `inner.recallMaxChars`）从硬编码改为可配置，并加了总长度截断（超限从尾部切，优先保留核心记忆）。
+- **控制台新增「性能/Token」Tab**：可视化调整上述参数，带范围校验与大致 token 估算，保存即生效、不用重启。
+- **主动搭话同步兜底**：`buildProactivePrompt` 里的群块也按 `maxBlockChars` 截断。
+- 默认值与旧行为一致（仅 inner recall 首次有了 1500 字硬上限），升级后表现不会突然变样。
 
-每轮发给模型的 system prompt 里有几块是之前硬编码、无限膨胀的（尤其群聊密集场景）。这次把三处核心注入点全部改成可配置 + 总长度兜底，而且**管理页面里就能调，不用改源码**：
-
-- `reply.transcript.maxLines` + `lineMaxChars`：注入 system prompt 的最近群聊条数和单条上限（之前硬编码 `slice(-10)` + `slice(0, 120)`）。默认 10 × 120；群聊密集时推荐 7 × 100。
-- `group.maxBlockChars`：从群档案编译出来的「这个群是什么样的」块（印象 / 黑话 / 称呼规则）的总上限。之前完全不截断，群多 + 印象写得长时很容易挤爆上下文窗口。默认 1500 字，超出时从尾部切，末尾标注「…（群块太长已截断）」。
-- `inner.coreMemoryTopK` + `inner.recallMaxChars`：内心 recall() 里语义召回核心记忆取前几条 + 整个 innerBlock（核心记忆 + 日记 + 已批准的进化调整）的总上限。之前硬编码召回 6 条核心记忆，而且**整个 recall 返回值完全没有长度限制**，日记/evolution 多的时候能塞到 3000+ 字。总预算超出时优先保留核心记忆，日记/evolution 从尾部切。
-
-默认值保持跟之前硬编码一致（除了 recall 现在首次有了 1500 字硬上限），所以**升级后表现不会突然变样**，你可以在控制台「性能/Token」Tab 逐个调小观察效果。
-
-**前端配置页新增「性能/Token」Tab**
-
-- 4 个 Card：群聊历史（transcript）/ 群资料块 / 内心 recall / 参考说明。
-- 每个数值输入带范围校验 + 粗略 token 估算（按 1 汉字 ≈ 1.5 token，给用户直观感受）。
-- 保存后下一轮对话立即生效，**不需要重启进程**（热重载已在 v0.2.1 就打通）。
-- 主动搭话 prompt（`engine.buildProactivePrompt`）里的 groupBlock 也同步加了 `maxBlockChars` 兜底，避免「主动说句话」那条走了不同路径绕过截断。
-
-**已有的、之前不准确地说"硬拼"的控制措施（澄清一下）**
-
-- coreMemory：**已经** topK=6 语义召回
-- transcript：**已经** 10 条 × 120 字截断（0.3 只是让它可调）
-- mem0：**已经** ownMem topK=5 + relatedMem topK=2 + 去重 + 敏感词过滤
-- knowledge：**已经** topK=3 + maxChars=500
-
-这次真正补上的缺口是：**inner recall 无上限**、**group block 无上限**、transcript 三个都硬编码。
-
-### 0.2.3 更新说明
-
-**知识库 AI 增强**
-
-- 新增 **AI 帮我写**：在知识库右侧「新增文档」卡片顶部点按钮，用自然语言描述想新增的条目（例如「整理一份明日方舟 W 的百科」），后端走用户自己配的主模型（失败自动切备用）整理成 `title / tags / source / content` 结构化草稿，前端预览可编辑，**确认入库** 才会切片 + 向量化，AI 从不直接写库。
-- 新增 **导入文件**：支持 `.xlsx / .xls / .docx / .md / .txt / .csv`（单文件 20MB 上限）。后端用 `xlsx` 逐 sheet 解析 Excel、用 `mammoth` 提取 Word 纯文本、用 `gray-matter` 剥 Markdown frontmatter 元数据。长文件自动分段多次调模型避免超 token，返回 1~N 条草稿，逐条「确认入库 / 跳过 / 上一条 / 下一条」。
-- 新增依赖：`xlsx`、`mammoth`、`gray-matter`、`multer`（文件上传内存存储，不落盘）。
-
-**记忆库真分页**
-
-- `GET /api/mem0` 改为后端真分页：直接跑 SQLite `SELECT COUNT(*)` + `SELECT ... ORDER BY createdAt DESC LIMIT ? OFFSET ?`，不再把全量拉到内存再 slice。
-- 新增 `sort=desc | asc` 查询参数，支持新→旧 / 旧→新两种排序。mem0 的向量 payload 用驼峰 `createdAt`，之前写 `created_at` 会导致 ORDER BY 全是 NULL，现在已修正。
-- 前端「记忆库」页底部改为 antd / shadcn 风格翻页组件：当前页前后各露 1 页数字、远处用 `…` 省略号、首尾页永远可见、`‹ ›` 前后翻、页码数字直接跳、输入框输数回车跳转。
-- 之前前端顶格显示 2000 条是因为 `mem0-client.ts` 的 `list()` 和 `listAll()` 各写死了一个 2000 上限，现已都改成 50000，同时 API 返回真实的 total。
-
-**群聊别名确认 / 忽略前端修复**
-
-- `api()` 通用函数之前没给 JSON body 自动补 `content-type: application/json`，浏览器 fetch 不会自动加，导致 Express 的 `express.json()` body parser 解析不到 body，后端收到空对象、返回 404。`api()` 现在只要 body 存在且调用方没自己设 content-type 就自动补。
-- 「确认」按钮的绑定之前只读 `pendingBind[a.name]`（用户手动改过下拉框的值），而模板显示值用了 `pendingBind[a.name] ?? suggestedUid ?? ''` 链，用户没手动改下拉时显示的是 suggestedUid，但 confirm 函数拿到的是 undefined，直接提前 return。现已把 suggestedUid 也传给 confirm 函数，取值链与模板完全一致。
-
-### 0.2.2 更新说明
-
-**群聊互动**
-
-- 新增复读附和：不同的人在 90 秒内发了几乎一样的话（忽略标点、空格、表情），机器人直接把上一句原样复读，不再对着同一句话挨个生成正经回复。
-- 同一波复读只跟一次；45 秒内不重复跟，同一句话 3 分钟内只跟一次，避免跟着刷屏。
-- 图片消息（包括识图后拼进正文的图片描述）不参与复读判定，避免把两张图的描述当成同一句话。
-
-**插件**
-
-- 新增内置插件 `what-to-eat`（今天吃什么）：群友问「吃什么 / 吃啥 / 推荐点菜」时，从内置菜单随机抽三热、一凉、一汤，直接回复搭配，不调用大模型。
-- 菜单按菜谱资料整理：热菜 200+、凉菜 50+、汤 80+，覆盖家常菜、八大菜系、宴席菜和水产。
-
-**群聊管理**
-
-- 修复「待确认的别名建议」点确认/忽略后又出现的问题：自动整理改为基于最新群档案合并，并用最新忽略池过滤，不再用调用模型前的旧快照整体覆盖。
-- 加载群档案时兜底剔除已在忽略池里的建议；忽略池统一小写并去掉空串。
-
-### 0.2.1 更新说明
-
-**多机器人**
-
-- 新增启动页：列出所有机器人，支持启动 / 停止 / 打开管理界面 / 新增机器人；主进程与子机器人各自独立配置、数据与端口（默认 7801 起）。
-- 新增「机器人」管理页，可查看端口、AppID（打码）、运行状态，并删除机器人。
-- 子机器人数据落在 `server/bots/<id>/`，已加入 `.gitignore`；Docker 部署时挂载持久化。
-- 修复：同步人格时新机器人会把原机器人的 `persona.name` 一起复制，导致自称别人；现在强制改为自己的名字。
-
-**人格**
-
-- 新增「AI 人格解析」：粘贴整段人设文本，调用当前模型提炼为结构化人格（姓名、五维性格、说话风格、规则、背景、示例对话），预览后确认覆盖。
-- 后端新增 `POST /api/persona/parse`，自动清洗模型返回的 Markdown / 多余前缀，并用 `normalizePersona` 补全字段。
-
-**聊天链路**
-
-- 关键词命中现在优先于「消息太短」规则，只发「小爱」两个字也会回复。
-- LLM 请求遇到 `fetch failed` 自动重试 2 次（指数退避）；HTTP 4xx/5xx 不重试。
-- 主 Provider 调用失败（敏感词拦截、额度、网络）时自动切换下一个配了 Key 的 Provider，并在日志里提示。
-- 修改 QQ AppID / AppSecret 后自动重连网关，不再需要重启进程。
-
-**群聊管理**
-
-- 黑话别名的「确认 / 忽略」现在会写入 `ignoredAliasNames` 并持久化；每 5 分钟的群聊整理不会再把你忽略过的别名加回来。
-
-**知识库**
-
-- 检索新增「整句字面命中」加成（忽略空白与标点），修复短梗被无关长文挤出 Top1 的问题。
-- SQLite WAL 改为每次写入后 checkpoint，并调低自动 checkpoint 阈值，避免容器重建时丢最近的文档。
-
-**插件**
-
-- `NewBotPlugin` 新增可选 `systemPrompt`，启用后自动拼进系统提示词，适合只给模型加规则、不需要拦截消息的插件。
-- `BotContext` 新增 `complete(prompt, opts)`，插件可直接调用当前激活模型（自动走备用 Provider）。
-- 新增内置插件 `hell-joke`（地狱笑话）：模型现编黑色幽默，也能识别群友的地狱梗；可在插件页一键启停。
-
-**部署**
-
-- 新增 `Dockerfile`、`docker-compose.yml`、`.dockerignore`：多阶段构建，`better-sqlite3` 在镜像内重新编译，配置与数据全部挂载持久化，自带健康检查。
-
-更早版本（含 0.2.0）的详细更新内容见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，更早的细节见 Git 提交历史。
+各版本的详细更新说明（含升级说明）见 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，更早的细节见 Git 提交历史。
 
 ## 11. 许可
 
