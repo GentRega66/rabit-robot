@@ -36,7 +36,7 @@ export class NewBotEngine {
   private qq!: QQAdapter;
   public plugins = new PluginManager();
   private adapter!: ChatAdapter;
-  private ctx!: BotContext;
+  public ctx!: BotContext;
   public groupStore = new GroupStore();
   public mediaLibrary = new MediaLibrary();
   /** 每日统计（@ 次数 / 回复条数） */

@@ -139,9 +139,11 @@ export default function Groups() {
   };
 
   // 待确认别名建议
-  const confirmPending = async (name: string) => {
+  // 下拉框显示 chosen = pendingBind[a.name] ?? suggestedUid ?? ''
+  // confirmPending 必须用同样的取值链，否则用户没手动改过下拉时 pendingBind 里没 key，uid 为空 → 直接 return
+  const confirmPending = async (name: string, suggestedUid?: string) => {
     if (!selected) return;
-    const uid = pendingBind[name];
+    const uid = pendingBind[name] ?? suggestedUid;
     if (!uid) { flash('请先从下拉里选择要绑定到谁'); return; }
     const r = await confirmPendingAlias(selected.guildId, name, uid);
     if (r.data) setSelected(r.data);
@@ -707,7 +709,7 @@ export default function Groups() {
                             <option key={uid} value={uid}>{n}（{uid.slice(0, 8)}…）</option>
                           ))}
                         </select>
-                        <button className="btn-ghost !py-1 !px-2 text-[11px] text-sky2-600" disabled={!chosen} onClick={() => confirmPending(a.name)}>确认</button>
+                        <button className="btn-ghost !py-1 !px-2 text-[11px] text-sky2-600" disabled={!chosen} onClick={() => confirmPending(a.name, suggestedUid)}>确认</button>
                         <button className="btn-ghost !py-1 !px-2 text-[11px] text-ink-800/40" onClick={() => ignorePending(a.name)}>忽略</button>
                       </div>
                     );

@@ -1,4 +1,5 @@
 import express from 'express';
+import multer from 'multer';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import http from 'node:http';
@@ -10,6 +11,7 @@ import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
 import { logger } from './logger.js';
+import { generateFromDescription, parseRawTextIntoDocs, extractTextFromFile } from './kb-ai.js';
 import { compilePersona } from './persona-compiler.js';
 import { normalizePersona } from './persona.js';
 import { discoverModels, chat, embed } from './llm-provider.js';
@@ -775,18 +777,16 @@ app.post('/api/mem0/search', async (req, res) => {
 });
 
 app.get('/api/mem0', async (req, res) => {
-  // 兼容前端的 user_id/agent_id 与后端的 userId/agentId
   const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
   const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+  const scope = userId || agentId ? { userId, agentId } : undefined;
 
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
+  const sort = (req.query.sort === 'asc' ? 'asc' : 'desc') as 'desc' | 'asc';
 
-  // mem0 的 getAll 空 filters 会返回 0 条，无范围时改为从库中读全部 scope 再聚合
-  const all = userId || agentId ? await engine.mem0.list({ userId, agentId }) : await engine.mem0.listAll();
-  const total = all.length;
-  const start = (page - 1) * pageSize;
-  res.json({ items: all.slice(start, start + pageSize), total, page, pageSize });
+  const r = await engine.mem0.pageAll(page, pageSize, scope, sort);
+  res.json(r);
 });
 
 app.delete('/api/mem0', async (req, res) => {
@@ -814,6 +814,10 @@ app.post('/api/embedders/test', async (req, res) => {
 });
 
 // ---------- 知识库 ----------
+
+// multer：文件上传走内存 buffer，不落盘；单文件上限 20MB
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+
 app.get('/api/kb', (_req, res) => {
   const embedder = engine.knowledge.embedderInfo();
   res.json({
@@ -904,6 +908,36 @@ app.get('/api/kb/aliases', (_req, res) => {
 app.post('/api/kb/aliases', (req, res) => {
   const map = req.body?.aliases ?? req.body ?? {};
   res.json({ ok: true, aliases: engine.knowledge.setAliases(map) });
+});
+
+/** AI 生成知识库条目（只返回草稿，不入库） */
+app.post('/api/kb/ai-generate', async (req, res) => {
+  try {
+    const desc = String(req.body?.description ?? '').trim();
+    if (!desc) return res.status(400).json({ ok: false, message: '请输入要整理成知识库的内容描述' });
+    if (!engine.ctx?.complete) return res.status(500).json({ ok: false, message: '模型调用未就绪' });
+    const doc = await generateFromDescription(engine.ctx.complete, desc);
+    res.json({ ok: true, doc });
+  } catch (e: any) {
+    logger.warn('[kb.ai-generate] 失败', e?.message ?? e);
+    res.status(500).json({ ok: false, message: String(e?.message ?? e) });
+  }
+});
+
+/** 文件上传 → 解析 → LLM 整理成一个或多个知识库条目（只返回草稿，不入库） */
+app.post('/api/kb/import-file', upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ ok: false, message: '请上传文件（xlsx / docx / md / txt 等）' });
+    if (!engine.ctx?.complete) return res.status(500).json({ ok: false, message: '模型调用未就绪' });
+    const filename = req.file.originalname || 'upload';
+    const text = await extractTextFromFile(filename, req.file.buffer);
+    if (!text.trim()) return res.status(400).json({ ok: false, message: '未能从文件中提取出文本' });
+    const docs = await parseRawTextIntoDocs(engine.ctx.complete, text, filename);
+    res.json({ ok: true, docs, extractedChars: text.length });
+  } catch (e: any) {
+    logger.warn('[kb.import-file] 失败', e?.message ?? e);
+    res.status(500).json({ ok: false, message: String(e?.message ?? e) });
+  }
 });
 
 // ---------- 定时提醒 ----------

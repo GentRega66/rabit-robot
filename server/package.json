@@ -1,6 +1,6 @@
 {
   "name": "@new-bot/server",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,9 +11,13 @@
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "gray-matter": "^4.0.3",
+    "mammoth": "^1.13.0",
     "msedge-tts": "^2.1.1",
+    "multer": "^2.5.0",
     "openai": "^4.76.0",
     "ws": "^8.18.0",
+    "xlsx": "^0.18.5",
     "yaml": "^2.7.0",
     "zod": "^3.24.1"
   },
@@ -21,6 +25,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.10.1",
     "@types/ws": "^8.5.14",
     "tsx": "^4.19.2",

@@ -32,6 +32,18 @@ export default function Knowledge() {
   const [form, setForm] = useState({ title: '', tags: '', source: '', content: '' });
   const [saving, setSaving] = useState(false);
 
+  // AI 生成弹窗（自然语言）
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiDraft, setAiDraft] = useState<{ title: string; content: string; tags: string[]; source: string } | null>(null);
+
+  // 文件导入弹窗
+  const [fileOpen, setFileOpen] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileDrafts, setFileDrafts] = useState<{ title: string; content: string; tags: string[]; source: string }[] | null>(null);
+  const [fileCursor, setFileCursor] = useState(0);
+
   // 别名
   const [aliasDraft, setAliasDraft] = useState({ from: '', to: '' });
 
@@ -209,6 +221,72 @@ export default function Knowledge() {
     const next = { ...aliases };
     delete next[key];
     await saveAliases(next);
+  };
+
+  // -------- AI 生成知识库 --------
+  const runAiGenerate = async () => {
+    if (!aiPrompt.trim()) return;
+    setAiLoading(true);
+    try {
+      const r = await fetch('/api/kb/ai-generate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ description: aiPrompt }),
+      }).then((res) => res.json());
+      if (!r?.ok) { flash(`AI 生成失败：${r?.message ?? '未知错误'}`); return; }
+      setAiDraft(r.doc);
+    } catch (e) {
+      flash(`AI 生成失败：${(e as Error).message}`);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const confirmAiDoc = async (draft: typeof aiDraft) => {
+    if (!draft) return;
+    const r = await api<{ ok: boolean; id?: number; error?: string }>('/api/kb/docs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: draft.title, tags: draft.tags, source: draft.source, content: draft.content }),
+    }).catch(() => ({ ok: false, error: '请求失败' }));
+    if (!r.ok) { flash(`入库失败：${r.error ?? '未知错误'}`); return; }
+    setAiOpen(false);
+    setAiDraft(null);
+    setAiPrompt('');
+    flash('AI 草稿已入库并完成切片');
+    await Promise.all([reloadMeta(), reloadDocs(1)]);
+  };
+
+  // -------- 文件导入 --------
+  const runFileImport = async (file: File) => {
+    if (!file) return;
+    setFileLoading(true);
+    setFileDrafts(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await fetch('/api/kb/import-file', { method: 'POST', body: fd }).then((res) => res.json());
+      if (!r?.ok) { flash(`文件解析失败：${r?.message ?? '未知错误'}`); return; }
+      if (!Array.isArray(r.docs) || r.docs.length === 0) { flash('未能从文件中整理出任何知识库条目'); return; }
+      setFileDrafts(r.docs);
+      setFileCursor(0);
+    } catch (e) {
+      flash(`文件导入失败：${(e as Error).message}`);
+    } finally {
+      setFileLoading(false);
+    }
+  };
+
+  const confirmFileDoc = async (draft: NonNullable<typeof fileDrafts>[number]) => {
+    const r = await api<{ ok: boolean; error?: string }>('/api/kb/docs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: draft.title, tags: draft.tags, source: draft.source, content: draft.content }),
+    }).catch(() => ({ ok: false, error: '请求失败' }));
+    if (!r.ok) { flash(`入库失败：${r.error ?? '未知错误'}`); return false; }
+    flash(`已入库：${draft.title}`);
+    await Promise.all([reloadMeta(), reloadDocs(1)]);
+    return true;
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -418,7 +496,32 @@ export default function Knowledge() {
         <aside className="w-80 shrink-0 overflow-y-auto space-y-4 pr-1">
           {/* 新增文档 */}
           <div className="glass rounded-2xl p-4 space-y-3">
-            <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="plus" /> 新增文档</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="plus" /> 新增文档</h3>
+              <div className="flex items-center gap-1.5">
+                <button
+                  className="btn-ghost !py-1 !px-2 text-[11px] text-sky2-600"
+                  onClick={() => { setAiOpen(true); setAiDraft(null); setAiPrompt(''); }}
+                  title="让 AI 根据你的描述生成一条知识库草稿"
+                >✦ AI 帮我写</button>
+                <label
+                  className="btn-ghost !py-1 !px-2 text-[11px] text-sakura-500 cursor-pointer"
+                  title="导入 Excel / Word / txt / md 文件，AI 解析后生成草稿"
+                >
+                  ⬆ 导入文件
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept=".xlsx,.xls,.docx,.doc,.md,.markdown,.txt,.csv"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) { setFileOpen(true); void runFileImport(f); }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
             <div>
               <div className="text-[11px] text-ink-800/60 mb-1">标题</div>
               <input
@@ -623,6 +726,199 @@ export default function Knowledge() {
           </div>
         </div>
       )}
+
+      {/* AI 生成草稿弹窗 */}
+      {aiOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-8 bg-ink-900/40 backdrop-blur-sm"
+          onClick={() => !aiLoading && setAiOpen(false)}
+        >
+          <div
+            className="bg-white rounded-3xl w-full max-w-3xl max-h-[78vh] flex flex-col p-5 border border-sakura-300/60 shadow-soft"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3 shrink-0">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-lg font-bold text-ink-900 inline-flex items-center gap-1.5">
+                  <Icon name="sparkles" /> AI 帮我写知识库
+                </h3>
+                <p className="text-[11px] text-ink-800/50 mt-1">
+                  用自然语言描述你想放进知识库的内容，模型会整理成结构化草稿（标题 / 标签 / 正文），你确认后才会入库。
+                </p>
+              </div>
+              <button className="btn-ghost text-xs" disabled={aiLoading} onClick={() => setAiOpen(false)}>关闭</button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto mt-3 pr-1 space-y-3">
+              {!aiDraft ? (
+                <>
+                  <div>
+                    <div className="text-[11px] text-ink-800/60 mb-1">描述</div>
+                    <textarea
+                      className="textarea"
+                      rows={8}
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      placeholder="例如：整理一份明日方舟干员「W」的百科条目，包括角色定位、核心技能、著名梗、阵营、剧情上的关键事件…"
+                    />
+                  </div>
+                  <button
+                    className="btn-primary w-full justify-center"
+                    disabled={aiLoading || !aiPrompt.trim()}
+                    onClick={() => void runAiGenerate()}
+                  >
+                    <Icon name="sparkles" /> {aiLoading ? '整理中…（调用模型）' : '让 AI 整理成草稿'}
+                  </button>
+                </>
+              ) : (
+                <AiDraftEditor draft={aiDraft} onChange={setAiDraft} />
+              )}
+            </div>
+
+            {aiDraft && (
+              <div className="flex items-center justify-end gap-2 pt-3 mt-3 border-t border-sakura-300/40 shrink-0">
+                <button className="btn-ghost" onClick={() => { setAiDraft(null); }}>重新生成</button>
+                <button className="btn-primary" onClick={() => void confirmAiDoc(aiDraft)}>
+                  <Icon name="save" /> 确认入库
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 文件导入草稿弹窗 */}
+      {fileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-8 bg-ink-900/40 backdrop-blur-sm"
+          onClick={() => !fileLoading && setFileOpen(false)}
+        >
+          <div
+            className="bg-white rounded-3xl w-full max-w-3xl max-h-[82vh] flex flex-col p-5 border border-sakura-300/60 shadow-soft"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3 shrink-0">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-lg font-bold text-ink-900 inline-flex items-center gap-1.5">
+                  <Icon name="doc" /> 从文件导入知识库
+                </h3>
+                <p className="text-[11px] text-ink-800/50 mt-1">
+                  支持 Excel (.xlsx) / Word (.docx) / Markdown (.md) / txt / csv。模型会把内容整理成一个或多个草稿，你逐条确认入库。
+                </p>
+              </div>
+              <button className="btn-ghost text-xs" disabled={fileLoading} onClick={() => setFileOpen(false)}>关闭</button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto mt-3 pr-1 space-y-3">
+              {fileLoading && (
+                <div className="text-center py-10 text-ink-800/50">
+                  <Icon name="sparkles" /> 解析文件 + 模型整理中…
+                </div>
+              )}
+              {!fileLoading && fileDrafts && fileDrafts.length > 0 && (
+                <>
+                  <div className="flex items-center gap-2 text-xs text-ink-800/60 shrink-0">
+                    共整理出 <b>{fileDrafts.length}</b> 条草稿，当前 {fileCursor + 1} / {fileDrafts.length}
+                  </div>
+                  <DraftEditor
+                    draft={fileDrafts[fileCursor]}
+                    onChange={(d) => {
+                      const next = [...fileDrafts];
+                      next[fileCursor] = d;
+                      setFileDrafts(next);
+                    }}
+                  />
+                </>
+              )}
+            </div>
+
+            {!fileLoading && fileDrafts && fileDrafts.length > 0 && (
+              <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-sakura-300/40 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    className="btn-ghost !py-1 !px-2 text-xs"
+                    disabled={fileCursor <= 0}
+                    onClick={() => setFileCursor(fileCursor - 1)}
+                  >‹ 上一条</button>
+                  <button
+                    className="btn-ghost !py-1 !px-2 text-xs text-sakura-500"
+                    onClick={() => {
+                      // 跳过 = 直接移动光标，不入库
+                      if (fileCursor < fileDrafts.length - 1) setFileCursor(fileCursor + 1);
+                      else { setFileOpen(false); setFileDrafts(null); }
+                    }}
+                  >跳过</button>
+                  <button
+                    className="btn-ghost !py-1 !px-2 text-xs"
+                    disabled={fileCursor >= fileDrafts.length - 1}
+                    onClick={() => setFileCursor(fileCursor + 1)}
+                  >下一条 ›</button>
+                </div>
+                <button
+                  className="btn-primary !py-1 !px-3 text-xs"
+                  onClick={async () => {
+                    const ok = await confirmFileDoc(fileDrafts[fileCursor]);
+                    if (!ok) return;
+                    if (fileCursor < fileDrafts.length - 1) setFileCursor(fileCursor + 1);
+                    else { setFileOpen(false); setFileDrafts(null); setFileCursor(0); }
+                  }}
+                >
+                  <Icon name="save" /> 确认入库
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
+// -------- 草稿编辑器（共用组件） --------
+type DraftInput = { title: string; content: string; tags: string[]; source: string };
+
+function DraftEditor({ draft, onChange }: { draft: DraftInput; onChange: (d: DraftInput) => void }) {
+  const tagsStr = draft.tags.join(', ');
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="text-[11px] text-ink-800/60 mb-1">标题</div>
+        <input
+          className="input"
+          value={draft.title}
+          onChange={(e) => onChange({ ...draft, title: e.target.value })}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <div className="text-[11px] text-ink-800/60 mb-1">标签（逗号分隔）</div>
+          <input
+            className="input"
+            value={tagsStr}
+            onChange={(e) => onChange({ ...draft, tags: splitTags(e.target.value) })}
+          />
+        </div>
+        <div>
+          <div className="text-[11px] text-ink-800/60 mb-1">来源</div>
+          <input
+            className="input"
+            value={draft.source}
+            onChange={(e) => onChange({ ...draft, source: e.target.value })}
+          />
+        </div>
+      </div>
+      <div>
+        <div className="text-[11px] text-ink-800/60 mb-1">正文（{draft.content.length} 字）</div>
+        <textarea
+          className="textarea"
+          rows={14}
+          value={draft.content}
+          onChange={(e) => onChange({ ...draft, content: e.target.value })}
+        />
+      </div>
+    </div>
+  );
+}
+
+// 为 TS 规避 "AiDraftEditor 和 DraftEditor 都需要" — 用别名
+const AiDraftEditor = DraftEditor;

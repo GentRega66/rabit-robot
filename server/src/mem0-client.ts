@@ -206,7 +206,7 @@ export class Mem0Client {
       if (scope.userId) filters.user_id = scope.userId;
       if (scope.agentId) filters.agent_id = scope.agentId;
       // 直接列举，不做向量检索（空 query 会让检索返回 0 条）
-      const opts: any = { topK: 2000 };
+      const opts: any = { topK: 50000 };
       if (Object.keys(filters).length) opts.filters = filters;
       const r = await (m as any).getAll(opts);
       return (r?.results ?? []).map((x: any) => ({
@@ -223,41 +223,69 @@ export class Mem0Client {
     }
   }
 
-  /** 全量列举：mem0 的 getAll 必须带过滤条件，这里先从库里读出所有 scope 再逐个查 */
-  async listAll(limit = 2000): Promise<Mem0Memory[]> {
-    const p = getActiveProvider(this.config);
-    if (!p?.apiKey) return [];
+  /** 全量列举（保留给 keywordSearch 等场景，默认切到 50000 条以内） */
+  async listAll(limit = 50000): Promise<Mem0Memory[]> {
+    const rows = await this.pageAll(1, limit);
+    return rows.items;
+  }
+
+  /** 统计某个 scope 的记忆总数（scope 可空，表示全量） */
+  async countAll(scope?: { userId?: string; agentId?: string }): Promise<number> {
     const dbPath = path.join(this.dataDir, 'vectors.db');
-    if (!fs.existsSync(dbPath)) return [];
-
-    const scopes: { userId?: string; agentId?: string }[] = [];
+    if (!fs.existsSync(dbPath)) return 0;
+    const Database = (await import('better-sqlite3')).default;
+    const db = new Database(dbPath, { readonly: true });
     try {
-      const Database = (await import('better-sqlite3')).default;
-      const db = new Database(dbPath, { readonly: true });
-      const rows = db
-        .prepare(
-          `SELECT DISTINCT json_extract(payload, '$.agent_id') AS agentId,
-                  json_extract(payload, '$.user_id') AS userId
-             FROM vectors`,
-        )
-        .all() as { agentId: string | null; userId: string | null }[];
-      db.close();
-      for (const r of rows) {
-        if (r.agentId) scopes.push({ agentId: r.agentId });
-        else if (r.userId) scopes.push({ userId: r.userId });
-      }
-    } catch (e: any) {
-      logger.warn('[mem0] listAll 读取 scope 失败', e.message ?? e);
-      return [];
-    }
+      const clauses: string[] = [];
+      const params: string[] = [];
+      if (scope?.agentId) { clauses.push(`json_extract(payload, '$.agent_id') = ?`); params.push(scope.agentId); }
+      if (scope?.userId)  { clauses.push(`json_extract(payload, '$.user_id')  = ?`); params.push(scope.userId); }
+      const sql = `SELECT COUNT(*) c FROM vectors${clauses.length ? ' WHERE ' + clauses.join(' AND ') : ''}`;
+      return (db.prepare(sql).get(...params) as { c: number })?.c ?? 0;
+    } finally { db.close(); }
+  }
 
-    const merged = new Map<string, Mem0Memory>();
-    for (const s of scopes) {
-      for (const m of await this.list(s)) merged.set(m.id, m);
-    }
-    return [...merged.values()]
-      .sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime())
-      .slice(0, limit);
+  /** 真分页：直接从 SQLite 分页返回 */
+  async pageAll(
+    page = 1,
+    pageSize = 20,
+    scope?: { userId?: string; agentId?: string },
+    sort: 'desc' | 'asc' = 'desc',
+  ): Promise<{ items: Mem0Memory[]; total: number; page: number; pageSize: number }> {
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return { items: [], total: 0, page, pageSize };
+    const Database = (await import('better-sqlite3')).default;
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const clauses: string[] = [];
+      const params: string[] = [];
+      if (scope?.agentId) { clauses.push(`json_extract(payload, '$.agent_id') = ?`); params.push(scope.agentId); }
+      if (scope?.userId)  { clauses.push(`json_extract(payload, '$.user_id')  = ?`); params.push(scope.userId); }
+      const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      const total = (db.prepare(`SELECT COUNT(*) c FROM vectors${where}`).get(...params) as { c: number }).c;
+      const start = (page - 1) * pageSize;
+      const dir = sort === 'asc' ? 'ASC' : 'DESC';
+      const rows = db.prepare(
+        // mem0 用驼峰 createdAt，别写成 created_at，否则 ORDER BY 全是 NULL
+        `SELECT payload FROM vectors${where} ORDER BY json_extract(payload, '$.createdAt') ${dir} LIMIT ? OFFSET ?`,
+      ).all(...params, pageSize, start) as { payload: string }[];
+      const items: Mem0Memory[] = rows.flatMap(({ payload }) => {
+        try {
+          const j = JSON.parse(payload);
+          const createdAt: string | undefined = j.createdAt ?? j.created_at;
+          const mem: Mem0Memory = {
+            id: j.id ?? j.hash ?? '',
+            memory: j.memory ?? j.data ?? '',
+            user_id: j.user_id ?? null,
+            agent_id: j.agent_id ?? null,
+            categories: j.categories,
+            created_at: createdAt,
+          };
+          return [mem];
+        } catch { return []; }
+      });
+      return { items, total, page, pageSize };
+    } finally { db.close(); }
   }
 
   /** 清空某个 scope 的全部记忆 */

@@ -20,6 +20,8 @@ export default function Memories() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
+  const [sort, setSort] = useState<'desc' | 'asc'>('desc');
+  const [jumpDraft, setJumpDraft] = useState('');
 
   useEffect(() => {
     api<any>('/api/config').then((c) => setEnabled(c.mem0?.enabled)).catch(() => setEnabled(false));
@@ -32,7 +34,7 @@ export default function Memories() {
     setPing(r);
   };
 
-  const runList = async (targetPage = 1, size = pageSize) => {
+  const runList = async (targetPage = 1, size = pageSize, order: 'desc' | 'asc' = sort) => {
     setMode('list');
     setLoading(true);
     const params = new URLSearchParams();
@@ -40,10 +42,12 @@ export default function Memories() {
     if (scope === 'group' && agentId) params.set('agent_id', agentId);
     params.set('page', String(targetPage));
     params.set('pageSize', String(size));
+    params.set('sort', order);
     const r = await api<{ items: Mem0Memory[]; total: number }>(`/api/mem0?${params}`).catch(() => ({ items: [], total: 0 }));
     setResults(r.items ?? []);
     setTotal(r.total ?? 0);
     setPageSize(size);
+    setSort(order);
     setPage(targetPage);
     setLoading(false);
   };
@@ -201,28 +205,103 @@ export default function Memories() {
         </div>
 
         {/* 分页（固定） */}
-        {mode === 'list' && total > 0 && (
-          <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-sakura-300/40 flex-wrap shrink-0">
-            <div className="flex items-center gap-2 text-xs text-ink-800/60">
-              每页
-              <select
-                className="select w-auto py-1 text-xs"
-                value={pageSize}
-                onChange={(e) => void runList(1, Number(e.target.value))}
-              >
-                <option value={20}>20</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-              条
+        {mode === 'list' && total > 0 && (() => {
+          const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+          // 构造页码窗口（antd / shadcn 风格）
+          // 显示：当前页前后各 1 页，两侧省略号 + 首尾
+          const buildWindow = (cur: number, max: number): (number | '…')[] => {
+            if (max <= 7) return Array.from({ length: max }, (_, i) => i + 1);
+            const win: (number | '…')[] = [1];
+            const left = Math.max(2, cur - 1);
+            const right = Math.min(max - 1, cur + 1);
+            if (left > 2) win.push('…');
+            for (let i = left; i <= right; i++) win.push(i);
+            if (right < max - 1) win.push('…');
+            win.push(max);
+            return win;
+          };
+          const window = buildWindow(page, totalPages);
+          const goto = (p: number) => {
+            if (p < 1 || p > totalPages || p === page) return;
+            void runList(p);
+          };
+          const jumpInput = (ev: React.KeyboardEvent<HTMLInputElement>) => {
+            if (ev.key !== 'Enter') return;
+            const v = Number(jumpDraft);
+            if (v >= 1 && v <= totalPages) goto(v);
+            setJumpDraft('');
+          };
+
+          return (
+            <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-sakura-300/40 flex-wrap shrink-0">
+              {/* 左：pageSize + 排序 */}
+              <div className="flex items-center gap-3 text-xs text-ink-800/60">
+                <div className="flex items-center gap-1">
+                  <span>每页</span>
+                  <select
+                    className="select w-auto py-1 text-xs"
+                    value={pageSize}
+                    onChange={(e) => void runList(1, Number(e.target.value))}
+                  >
+                    <option value={20}>20</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                  <span>条</span>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-white/60 px-1 py-0.5">
+                  <button
+                    className={`px-2 py-0.5 rounded text-[11px] ${sort === 'desc' ? 'bg-sakura-400 text-white' : 'text-ink-800/60'}`}
+                    onClick={() => sort !== 'desc' && void runList(page, pageSize, 'desc')}
+                  >新 → 旧</button>
+                  <button
+                    className={`px-2 py-0.5 rounded text-[11px] ${sort === 'asc' ? 'bg-sakura-400 text-white' : 'text-ink-800/60'}`}
+                    onClick={() => sort !== 'asc' && void runList(page, pageSize, 'asc')}
+                  >旧 → 新</button>
+                </div>
+              </div>
+
+              {/* 右：页码 + 跳页 */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  className="btn-ghost !py-1 !px-2 text-xs"
+                  disabled={page <= 1}
+                  onClick={() => goto(page - 1)}
+                >‹</button>
+                {window.map((w, i) => w === '…' ? (
+                  <span key={`e${i}`} className="px-1 text-ink-800/40 select-none">…</span>
+                ) : (
+                  <button
+                    key={w}
+                    className={`!py-1 !px-2 rounded-lg text-xs min-w-[28px] ${
+                      w === page
+                        ? 'bg-sakura-400 text-white'
+                        : 'bg-white/60 text-ink-800/70 hover:bg-white'
+                    }`}
+                    onClick={() => goto(w)}
+                  >{w}</button>
+                ))}
+                <button
+                  className="btn-ghost !py-1 !px-2 text-xs"
+                  disabled={page >= totalPages}
+                  onClick={() => goto(page + 1)}
+                >›</button>
+
+                <span className="ml-1 text-[11px] text-ink-800/50">共 {totalPages} 页</span>
+                <input
+                  className="input !py-1 !w-14 text-center text-xs"
+                  placeholder="跳"
+                  value={jumpDraft}
+                  onChange={(e) => setJumpDraft(e.target.value.replace(/\D/g, ''))}
+                  onKeyDown={jumpInput}
+                  onBlur={() => setJumpDraft('')}
+                  title="输入页码回车跳转"
+                />
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button className="btn-ghost text-xs" disabled={page <= 1} onClick={() => runList(page - 1)}>‹ 上一页</button>
-              <span className="text-xs text-ink-800/70">{page} / {totalPages}</span>
-              <button className="btn-ghost text-xs" disabled={page >= totalPages} onClick={() => runList(page + 1)}>下一页 ›</button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

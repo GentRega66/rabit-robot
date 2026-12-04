@@ -403,7 +403,14 @@ export function fetchUsage(range: UsageRange) {
 const API = (import.meta.env.VITE_API ?? '') as string;
 
 export async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(API + path, init);
+  // fetch 默认不会给 POST body 自动加 content-type，
+  // Express 的 express.json() 只在 application/json 时解析，
+  // 缺了这个 req.body 就是空对象 → 后端收不到参数。
+  const headers = new Headers(init?.headers ?? {});
+  if (init?.body != null && !headers.has('content-type')) {
+    headers.set('content-type', 'application/json');
+  }
+  const r = await fetch(API + path, { ...init, headers });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
