@@ -281,7 +281,9 @@ function DashboardRoutes({
   wsRef: React.MutableRefObject<WebSocket | null>;
   shellPrefix: string;
 }) {
-  const paths = (p: string) => (shellPrefix ? `${shellPrefix}/${p}` : `/${p}`);
+  // React Router v6 嵌套 <Routes> 的 path 会相对于外层 Route 的 parent path 解析，
+  // 所以这里只返回子路径本身，不要再拼 shellPrefix，否则会变成 /app/app/xxx。
+  const paths = (p: string) => p;
   return (
     <Routes>
       <Route path={paths('dashboard')} element={<Dashboard ws={wsRef.current} />} />
