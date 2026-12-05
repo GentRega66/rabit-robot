@@ -901,6 +901,70 @@ app.get('/api/kb/tags', (_req, res) => {
   res.json(engine.knowledge.tags());
 });
 
+/** 导出整个知识库为 JSON（含完整正文与别名），可直接给另一台机器人导入 */
+app.get('/api/kb/export', (_req, res) => {
+  const payload = {
+    version: 1,
+    exportedAt: Date.now(),
+    aliases: engine.knowledge.aliases(),
+    docs: engine.knowledge.listAllDocs().map((d) => ({
+      title: d.title,
+      content: d.content,
+      tags: d.tags,
+      source: d.source,
+    })),
+  };
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('content-disposition', `attachment; filename="kb-export-${stamp}.json"`);
+  res.json(payload);
+});
+
+/** 合并导入知识库 JSON：按标题去重，已存在的跳过，只新增缺失的 */
+app.post('/api/kb/import', upload.single('file'), async (req, res) => {
+  try {
+    let payload: any;
+    if (req.file) {
+      const raw = req.file.buffer.toString('utf8');
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        return res.status(400).json({ ok: false, message: '文件不是合法的 JSON' });
+      }
+    } else {
+      payload = req.body ?? {};
+    }
+
+    const rawDocs = Array.isArray(payload?.docs) ? payload.docs : Array.isArray(payload) ? payload : null;
+    if (!rawDocs) return res.status(400).json({ ok: false, message: '格式不正确：缺少 docs 数组' });
+
+    const docs = rawDocs
+      .filter((d: any) => d && typeof d.title === 'string' && typeof d.content === 'string')
+      .map((d: any) => ({
+        title: d.title,
+        content: d.content,
+        tags: Array.isArray(d.tags) ? d.tags.map(String) : [],
+        source: d.source ? String(d.source) : '',
+      }));
+    if (docs.length === 0) {
+      return res.status(400).json({ ok: false, message: '没有可导入的文档（每篇需要 title 与 content）' });
+    }
+    if (docs.length > 5000) {
+      return res.status(400).json({ ok: false, message: '单次最多导入 5000 篇' });
+    }
+
+    const aliases =
+      payload?.aliases && typeof payload.aliases === 'object' && !Array.isArray(payload.aliases)
+        ? (payload.aliases as Record<string, string>)
+        : undefined;
+
+    const result = await engine.knowledge.importMerge({ docs, aliases });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    logger.warn('[kb.import] 失败', err?.message ?? err);
+    res.status(500).json({ ok: false, message: String(err?.message ?? err) });
+  }
+});
+
 app.get('/api/kb/aliases', (_req, res) => {
   res.json(engine.knowledge.aliases());
 });

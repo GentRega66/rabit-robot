@@ -266,6 +266,56 @@ export class KnowledgeBase {
     logger.info(`[kb] ✓ 从 Git 恢复 ${imported.docs.length} 篇文档`);
   }
 
+  /**
+   * 合并导入（与 importDocs 的"清空重建"不同）：
+   *   - 文档按标题去重，已存在的跳过，只新增缺失的
+   *   - 别名只补充本地没有的键，不覆盖已有映射
+   */
+  async importMerge(input: {
+    docs: KbDocInput[];
+    aliases?: Record<string, string>;
+  }): Promise<{ added: number; skipped: number; failed: { title: string; error: string }[]; addedAliases: number; total: number }> {
+    const db = this.ensure();
+    const existing = new Set(
+      (db.prepare(`SELECT title FROM docs`).all() as { title: string }[]).map((r) => normalizeTitle(r.title)),
+    );
+
+    let added = 0;
+    let skipped = 0;
+    const failed: { title: string; error: string }[] = [];
+
+    for (const d of input.docs) {
+      const key = normalizeTitle(d.title);
+      if (!key || existing.has(key)) {
+        skipped++;
+        continue;
+      }
+      try {
+        await this.addDoc(d);
+        existing.add(key);
+        added++;
+      } catch (e: any) {
+        failed.push({ title: d.title, error: String(e?.message ?? e) });
+      }
+    }
+
+    let addedAliases = 0;
+    if (input.aliases) {
+      const merged = { ...this.aliases() };
+      for (const [k, v] of Object.entries(input.aliases)) {
+        if (!(k in merged)) {
+          merged[k] = v;
+          addedAliases++;
+        }
+      }
+      if (addedAliases > 0) this.setAliases(merged);
+    }
+
+    const total = Number((db.prepare(`SELECT COUNT(*) AS n FROM docs`).get() as any)?.n ?? 0);
+    logger.info(`[kb] ⇩ 合并导入：新增 ${added} 篇，跳过重复 ${skipped} 篇，失败 ${failed.length} 篇`);
+    return { added, skipped, failed, addedAliases, total };
+  }
+
   async updateDoc(id: number, input: KbDocInput): Promise<void> {
     const title = String(input.title ?? '').trim();
     const content = String(input.content ?? '').trim();
@@ -697,6 +747,11 @@ function parseTags(raw: unknown): string[] {
 
 function dedupe(arr: string[]): string[] {
   return [...new Set(arr)];
+}
+
+/** 跨机器人同步时用于判重：忽略空白与大小写 */
+function normalizeTitle(s: unknown): string {
+  return String(s ?? '').trim().replace(/\s+/g, '').toLowerCase();
 }
 
 function clip(s: string, n: number): string {

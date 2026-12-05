@@ -44,6 +44,9 @@ export default function Knowledge() {
   const [fileDrafts, setFileDrafts] = useState<{ title: string; content: string; tags: string[]; source: string }[] | null>(null);
   const [fileCursor, setFileCursor] = useState(0);
 
+  // 知识库整体导出 / 导入（JSON，用于多机器人之间同步）
+  const [importing, setImporting] = useState(false);
+
   // 别名
   const [aliasDraft, setAliasDraft] = useState({ from: '', to: '' });
 
@@ -289,6 +292,43 @@ export default function Knowledge() {
     return true;
   };
 
+  // -------- 整体导出 / 导入（多机器人同步） --------
+  const exportKb = async () => {
+    try {
+      const r = await fetch('/api/kb/export');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kb-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      flash('知识库已导出为 JSON');
+    } catch (e) {
+      flash(`导出失败：${(e as Error).message}`);
+    }
+  };
+
+  const runKbImport = async (file: File) => {
+    if (!file) return;
+    if (!confirm(`确定导入「${file.name}」？\n\n同名文档会被跳过，只新增缺失的条目。`)) return;
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const r = await fetch('/api/kb/import', { method: 'POST', body: fd }).then((res) => res.json());
+      if (!r?.ok) { flash(`导入失败：${r?.message ?? '未知错误'}`); return; }
+      const failMsg = r.failed?.length ? `，失败 ${r.failed.length} 篇` : '';
+      flash(`导入完成：新增 ${r.added} 篇，跳过重复 ${r.skipped} 篇${failMsg}，当前共 ${r.total} 篇`);
+      await Promise.all([reloadMeta(), reloadDocs(1)]);
+    } catch (e) {
+      flash(`导入失败：${(e as Error).message}`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -323,6 +363,25 @@ export default function Knowledge() {
                 ? `✓ 向量检索${embedder ? ` · ${embedder.dimension} 维` : ''}`
                 : '关键词降级'}
           </span>
+          <button className="btn-ghost text-xs" onClick={() => void exportKb()} title="导出整个知识库为 JSON，可导入到别的机器人">
+            <Icon name="doc" /> 导出
+          </button>
+          <label
+            className={`btn-ghost text-xs cursor-pointer ${importing ? 'opacity-50 pointer-events-none' : ''}`}
+            title="导入另一台机器人导出的知识库 JSON（同名跳过）"
+          >
+            <Icon name="plus" /> {importing ? '导入中…' : '导入'}
+            <input
+              type="file"
+              className="hidden"
+              accept=".json,application/json"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void runKbImport(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
           <button className="btn-ghost text-xs" onClick={() => void refresh()}><Icon name="refresh" /> 刷新</button>
         </div>
       </div>
