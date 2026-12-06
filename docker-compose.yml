@@ -16,9 +16,9 @@ services:
     # 把本地配置文件和数据目录挂进容器
     volumes:
       # loadConfig() 从 cwd (容器内是 /app) 下找 config.local.yaml
-      - ./server/config.local.yaml:/app/config.local.yaml:ro
+      - ./server/config.local.yaml:/app/config.local.yaml
       # 同时挂一份到 server/ 方便手动检查
-      - ./server/config.local.yaml:/app/server/config.local.yaml:ro
+      - ./server/config.local.yaml:/app/server/config.local.yaml
       # 主机器人数据
       - ./server/data:/app/data
       # 子机器人数据（/app/server/bots/<id>/data/），必须挂出来否则删容器就丢
