@@ -769,7 +769,11 @@ app.get('/api/mem0/ping', async (_req, res) => {
 app.post('/api/mem0/search', async (req, res) => {
   try {
     const { query, userId, agentId, topK } = req.body ?? {};
-    const results = await engine.mem0.search(query ?? '', { userId, agentId }, topK);
+    const scope = { userId: userId || undefined, agentId: agentId || undefined };
+    // mem0 要求 filters 至少含 user_id / agent_id；都没有时走全量暴力检索
+    const results = scope.userId || scope.agentId
+      ? await engine.mem0.search(query ?? '', scope, topK)
+      : await engine.mem0.searchAll(query ?? '', topK);
     res.json({ ok: true, results });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });

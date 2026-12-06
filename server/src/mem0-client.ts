@@ -14,6 +14,7 @@ import type { BotConfig } from './types.js';
 import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
+import { embed } from './llm-provider.js';
 
 export interface Mem0Memory {
   id: string;
@@ -181,6 +182,73 @@ export class Mem0Client {
       return list;
     } catch (e: any) {
       logger.warn('[mem0] search failed', e.message ?? e);
+      return [];
+    }
+  }
+
+  /**
+   * 全量语义检索（记忆管理页选「全部」时用）。
+   *
+   * mem0 的 search() 要求 filters 里至少有一个 user_id / agent_id，
+   * 两者都不传会直接抛「filters must contain at least one of...」，表现为搜索结果永远为空。
+   * 这里绕开该限制：自己编码 query，再对 vectors.db 里的向量做余弦相似度暴力检索。
+   */
+  async searchAll(query: string, topK?: number): Promise<Mem0Memory[]> {
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    const embInfo = getActiveEmbedderProvider(this.config);
+    if (!embInfo) return [];
+
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return [];
+
+    try {
+      const [qv] = await embed(embInfo.provider, embInfo.modelId, [q]);
+      if (!qv?.length) return [];
+
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        const rows = db.prepare('SELECT payload, vector FROM vectors').all() as { payload: string; vector: Buffer }[];
+        const scored: Mem0Memory[] = [];
+
+        for (const { payload, vector } of rows) {
+          if (!vector || vector.length !== qv.length * 4) continue;
+          let dot = 0;
+          let na = 0;
+          let nb = 0;
+          // 从 Buffer 拷贝成对齐的 ArrayBuffer，避免 byteOffset 不满足 Float32 对齐时抛错
+          const vec = new Float32Array(vector.buffer.slice(vector.byteOffset, vector.byteOffset + vector.byteLength));
+          for (let i = 0; i < qv.length; i++) {
+            const a = vec[i];
+            const b = qv[i];
+            dot += a * b;
+            na += a * a;
+            nb += b * b;
+          }
+          if (!na || !nb) continue;
+          const score = dot / Math.sqrt(na * nb);
+          try {
+            const j = JSON.parse(payload);
+            scored.push({
+              id: j.id ?? j.hash ?? '',
+              memory: j.memory ?? j.data ?? '',
+              user_id: j.user_id ?? null,
+              agent_id: j.agent_id ?? null,
+              categories: j.categories,
+              score,
+              created_at: j.createdAt ?? j.created_at,
+            });
+          } catch { /* 跳过脏 payload */ }
+        }
+
+        scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+        return scored.slice(0, topK ?? this.config.mem0.topK);
+      } finally {
+        db.close();
+      }
+    } catch (e: any) {
+      logger.warn('[mem0] searchAll failed', e?.message ?? e);
       return [];
     }
   }
