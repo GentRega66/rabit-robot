@@ -357,6 +357,19 @@ export default function Config() {
       setMsg({ type: 'err', text: `还有 ${Object.keys(errors).length} 项校验未通过，请修正` });
       return;
     }
+    // 后端 zod 会拒绝非法 Provider ID，先在前端给出明确原因
+    const badId = cfg.providers.find((p) => !/^[a-z][a-z0-9\-_]*$/.test(p.id));
+    if (badId) {
+      setMsg({
+        type: 'err',
+        text: `Provider「${badId.name || '未命名'}」的 ID 不合法：需小写字母开头，只能含小写字母/数字/-/_（例如 zhipu）`,
+      });
+      return;
+    }
+    if (!cfg.qq.appId.trim() || !cfg.qq.appSecret.trim()) {
+      setMsg({ type: 'err', text: 'QQ 的 AppID 和 AppSecret 不能为空，请先在「QQ 凭据」里填写' });
+      return;
+    }
     setSaving(true);
     try {
       await api('/api/config', {
@@ -656,6 +669,7 @@ export default function Config() {
             ready={embedderReady}
             test={testResult.embedder}
             onTest={testEmbedder}
+            updateProvider={updateProvider}
           />
         )}
         {active === 'vision' && <VisionTab cfg={cfg} setVision={setVision} />}
@@ -824,8 +838,11 @@ function LLMTab({
       }
       updateProvider(editingId, merged);
     } else {
-      // 新增：生成唯一 id
-      const baseId = (editForm.id ?? (editForm.name ?? 'provider')).toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+/, '');
+      // 新增：生成唯一 id（ID 留空或全是中文时回退到 name，再不行用 provider）
+      const rawId = (editForm.id ?? '').trim() || (editForm.name ?? '').trim() || 'provider';
+      let baseId = rawId.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+/, '');
+      if (!baseId) baseId = 'provider';
+      if (!/^[a-z]/.test(baseId)) baseId = `p-${baseId}`;
       const finalId = cfg.providers.some((p) => p.id === baseId) ? `${baseId}-${Date.now() % 1000}` : baseId;
       const np: LLMProvider = {
         id: finalId,
@@ -1117,22 +1134,67 @@ function protocolLabel(p: ProviderProtocol): string {
   }[p];
 }
 
+/** 常见平台的 Embedding 内置列表（部分平台的 /models 不返回向量模型） */
+const EMBEDDING_PRESETS: Array<{ match: RegExp; models: string[] }> = [
+  { match: /bigmodel\.cn/i, models: ['embedding-3', 'embedding-2'] },
+  { match: /api\.openai\.com/i, models: ['text-embedding-3-small', 'text-embedding-3-large', 'text-embedding-ada-002'] },
+  { match: /dashscope\.aliyuncs\.com/i, models: ['text-embedding-v4', 'text-embedding-v3', 'text-embedding-v2'] },
+  { match: /siliconflow\.cn/i, models: ['BAAI/bge-m3', 'BAAI/bge-large-zh-v1.5'] },
+  { match: /volces\.com|ark\.cn/i, models: ['doubao-embedding', 'doubao-embedding-large'] },
+];
+
+function embeddingPresetsFor(baseUrl: string): string[] {
+  return EMBEDDING_PRESETS.find((x) => x.match.test(baseUrl))?.models ?? [];
+}
+
 function EmbedderTab({
-  cfg, setActiveEmbedder, ready, test, onTest,
+  cfg, setActiveEmbedder, ready, test, onTest, updateProvider,
 }: {
   cfg: BotConfig;
   setActiveEmbedder: (patch: Partial<ActiveEmbedder>) => void;
   ready: boolean;
   test?: { ok: boolean; text: string };
   onTest: () => void;
+  updateProvider: (id: string, patch: Partial<LLMProvider>) => void;
 }) {
+  const [discovering, setDiscovering] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const ae = cfg.activeEmbedder ?? { providerId: '', modelId: '', dimension: 1536 };
   const provider = cfg.providers.find((p) => p.id === ae.providerId);
-  // Provider 发现的模型 + 当前已选值（防止历史配置的模型不在列表里时下拉框空白）
+
+  const discover = async () => {
+    if (!provider) return;
+    setDiscovering(true);
+    setNotice(null);
+    try {
+      const res = await api<{ ok: boolean; models?: DiscoveredModel[]; message?: string }>('/api/providers/discover', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider }),
+      });
+      if (!res.ok) {
+        setNotice({ ok: false, text: `✗ ${res.message ?? '获取失败'}` });
+      } else if (res.models && res.models.length > 0) {
+        updateProvider(provider.id, { models: res.models, lastDiscoverAt: Date.now() });
+        setNotice({ ok: true, text: `✓ 已获取 ${res.models.length} 个模型` });
+      } else {
+        setNotice({ ok: true, text: '该平台没有返回模型列表，可直接选下方内置模型' });
+      }
+    } catch (e: any) {
+      setNotice({ ok: false, text: `✗ 请求异常：${e?.message ?? e}` });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  // Provider 发现的模型 + 常见平台内置模型 + 当前已选值（防止历史配置的模型不在列表里时下拉框空白）
   const modelOptions = (provider?.models ?? []).map((m) => ({
     id: m.id,
     label: m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id,
   }));
+  for (const id of provider ? embeddingPresetsFor(provider.baseUrl) : []) {
+    if (!modelOptions.some((m) => m.id === id)) modelOptions.push({ id, label: `${id}（内置）` });
+  }
   if (ae.modelId && !modelOptions.some((m) => m.id === ae.modelId)) {
     modelOptions.unshift({ id: ae.modelId, label: ae.modelId });
   }
@@ -1169,21 +1231,23 @@ function EmbedderTab({
                 ))}
               </select>
             </Field>
-            <Field label="Embedding 模型 ID" hint="从模型列表选择">
-              <select
-                className="select"
+            <Field label="Embedding 模型 ID" hint="从模型列表选择，也可直接手动填写">
+              <input
+                className="input"
+                list="embedder-models"
                 value={ae.modelId}
+                placeholder="如 embedding-3"
                 onChange={(e) => setActiveEmbedder({ modelId: e.target.value })}
                 disabled={!provider}
-              >
-                <option value="">— 请选择模型 —</option>
+              />
+              <datalist id="embedder-models">
                 {modelOptions.map((m) => (
                   <option key={m.id} value={m.id}>{m.label}</option>
                 ))}
-              </select>
+              </datalist>
               {provider && modelOptions.length === 0 && (
                 <div className="text-[11px] text-ink-800/50 mt-1">
-                  这个 Provider 还没有模型列表，请到「模型设置」点「获取模型」。
+                  这个 Provider 还没有模型列表，直接填模型 ID 即可（智谱填 <code className="bg-white/60 px-1 rounded">embedding-3</code>）。
                 </div>
               )}
             </Field>
@@ -1203,6 +1267,13 @@ function EmbedderTab({
         <div className="mt-5 flex items-center gap-3 flex-wrap">
           <button
             className="btn-ghost inline-flex items-center gap-1.5"
+            onClick={discover}
+            disabled={!provider || discovering}
+          >
+            <Icon name={discovering ? 'refresh' : 'plug'} /> 获取模型
+          </button>
+          <button
+            className="btn-ghost inline-flex items-center gap-1.5"
             onClick={onTest}
             disabled={!provider || !ae.modelId}
           >
@@ -1218,6 +1289,9 @@ function EmbedderTab({
           {test && (
             <span className={`text-sm ${test.ok ? 'text-sky2-600' : 'text-red-500'}`}>{test.text}</span>
           )}
+          {notice && (
+            <span className={`text-sm ${notice.ok ? 'text-sky2-600' : 'text-red-500'}`}>{notice.text}</span>
+          )}
         </div>
       </Card>
 
@@ -1225,6 +1299,7 @@ function EmbedderTab({
         <p className="text-sm text-ink-800/70 leading-relaxed">
           • 切换模型后维度可能不同，<b>向量维度必须和模型实际输出一致</b>，点「测试模型并识别维度」最稳。
           <br />• 常见值：智谱 <code className="bg-white/60 px-1 rounded">embedding-3</code> → 2048；OpenAI <code className="bg-white/60 px-1 rounded">text-embedding-3-small</code> → 1536。
+          <br />• 智谱等平台的 <code className="bg-white/60 px-1 rounded">/models</code> 不返回向量模型，所以额外内置了常见模型（标注「内置」）；列表里没有的可以直接手填模型 ID。
           <br />• 修好 Embedding 后，知识库里早先入库的切片会在下次检索时自动补算向量，不需要重新录入。
           <br />• Mem0 的历史向量是按当时维度存的，换维度后旧记忆可能召回异常，必要时清空重建。
         </p>
