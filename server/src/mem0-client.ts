@@ -452,15 +452,61 @@ export class Mem0Client {
   async clearScope(scope: { userId?: string; agentId?: string }): Promise<boolean> {
     if (!this.memory) { this.ensureInit(); }
     try {
-      const filters: any = {};
-      if (scope.userId) filters.user_id = scope.userId;
-      if (scope.agentId) filters.agent_id = scope.agentId;
-      await (this.memory as any).deleteAll({ filters });
+      if (!scope.userId && !scope.agentId) {
+        // 清空全部：用官方 reset()（向量库 + 历史 + 实体库一起清，秒级完成）。
+        // deleteAll 不允许空 filters，且它是逐条删除，几千条会跑到几十分钟。
+        await (this.memory as any).reset();
+      } else {
+        await this.clearScopeFast(scope);
+      }
       logger.info(`[mem0] cleared scope user=${scope.userId ?? '-'} group=${scope.agentId ?? '-'}`);
       return true;
     } catch (e: any) {
       logger.warn('[mem0] clear failed', e.message ?? e);
       return false;
     }
+  }
+
+  /**
+   * 按 scope 快速清除：直接按 payload 删向量行，再同步删除对应的 memory_history。
+   * 不用 mem0 的 deleteAll —— 它是「逐条 await deleteMemory」，几千条会极慢。
+   */
+  private async clearScopeFast(scope: { userId?: string; agentId?: string }): Promise<number> {
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return 0;
+    const Database = (await import('better-sqlite3')).default;
+    const arg = scope.agentId ?? scope.userId;
+    const where = scope.agentId
+      ? `json_extract(payload, '$.agent_id') = ?`
+      : `json_extract(payload, '$.user_id') = ?`;
+
+    const db = new Database(dbPath);
+    let ids: string[] = [];
+    try {
+      ids = (db.prepare(`SELECT id FROM vectors WHERE ${where}`).all(arg) as { id: string }[]).map((r) => r.id);
+      if (ids.length) {
+        db.transaction(() => {
+          const stmt = db.prepare('DELETE FROM vectors WHERE id = ?');
+          for (const id of ids) stmt.run(id);
+        })();
+        db.pragma('wal_checkpoint(PASSIVE)');
+      }
+    } finally {
+      db.close();
+    }
+
+    const historyPath = path.join(this.dataDir, 'history.db');
+    if (ids.length && fs.existsSync(historyPath)) {
+      const hdb = new Database(historyPath);
+      try {
+        hdb.transaction(() => {
+          const stmt = hdb.prepare('DELETE FROM memory_history WHERE memory_id = ?');
+          for (const id of ids) stmt.run(id);
+        })();
+      } finally {
+        hdb.close();
+      }
+    }
+    return ids.length;
   }
 }
