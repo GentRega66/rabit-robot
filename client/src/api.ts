@@ -420,7 +420,15 @@ export async function api<T = any>(path: string, init?: RequestInit): Promise<T>
     headers.set('content-type', 'application/json');
   }
   const r = await fetch(API + path, { ...init, headers });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) {
+    // 尽量把后端的具体错误（如配置校验失败的原因）透出来，而不是只显示 HTTP 400
+    let detail = `HTTP ${r.status}`;
+    try {
+      const j: any = await r.json();
+      if (j && typeof j.error === 'string' && j.error) detail = j.error;
+    } catch { /* 非 JSON 响应，保留 HTTP 状态 */ }
+    throw new Error(detail);
+  }
   return r.json();
 }
 
