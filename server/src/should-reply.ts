@@ -140,6 +140,7 @@ export async function shouldReplyLLM(
   msg: ChatMessage,
   persona?: Persona,
   recentHistory?: TranscriptLine[],
+  reasoningEffort?: string,
 ): Promise<ShouldReplyResult> {
   // --- 0. provider 不可用 → 退化为必接（不要误杀） ---
   if (!provider || !provider.apiKey) {
@@ -178,8 +179,10 @@ export async function shouldReplyLLM(
     const raw = await chat(provider, {
       model: modelId,
       messages,
-      max_tokens: 4,       // 4 足够输出 REPLY 或 SKIP，同时省 token
+      // 推理模型会先花 token 思考：4 个 token 会被思考吃光导致正文为空，这里给足
+      max_tokens: reasoningEffort ? 256 : 4,
       temperature: 0.1,     // 判定要稳定，不要随机
+      reasoning_effort: reasoningEffort || undefined,
     });
     const dt = Date.now() - t0;
 

@@ -200,6 +200,8 @@ export interface ChatOptions {
   messages: ChatMessage[];
   max_tokens?: number;
   temperature?: number;
+  /** 思考强度：部分推理模型/中转站要求传，空则不传 */
+  reasoning_effort?: string;
 }
 
 /**
@@ -425,6 +427,7 @@ export async function chatWithTools(
       })),
       tool_choice: 'auto',
     };
+    if (opts.reasoning_effort) body.reasoning_effort = opts.reasoning_effort;
 
     requests++;
     const resp = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(body) });
@@ -479,6 +482,7 @@ async function chatOpenAI(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
     max_tokens: opts.max_tokens ?? 512,
     temperature: opts.temperature ?? 0.8,
   };
+  if (opts.reasoning_effort) body.reasoning_effort = opts.reasoning_effort;
   const url = p.protocol === 'openai-response'
     ? `${p.baseUrl.replace(/\/+$/, '')}/responses`
     : `${p.baseUrl.replace(/\/+$/, '')}/chat/completions`;

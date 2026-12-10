@@ -25,6 +25,8 @@ export interface LLMProvider {
 export interface ActiveLLM {
   providerId: string;
   modelId: string;
+  /** 思考强度（推理模型/中转站用），空 = 跟随服务端默认 */
+  reasoningEffort?: '' | 'minimal' | 'low' | 'medium' | 'high';
 }
 
 export interface ActiveEmbedder {

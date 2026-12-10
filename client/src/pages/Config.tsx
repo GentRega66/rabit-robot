@@ -285,7 +285,11 @@ export default function Config() {
       let activeLLM = c.activeLLM;
       if (activeLLM.providerId === id) {
         const next = providers[0];
-        activeLLM = { providerId: next?.id ?? '', modelId: next?.models[0]?.id ?? '' };
+        activeLLM = {
+          providerId: next?.id ?? '',
+          modelId: next?.models[0]?.id ?? '',
+          reasoningEffort: activeLLM.reasoningEffort ?? '',
+        };
       }
       // Embedding 也指向这个 provider 时一并清空
       const activeEmbedder = c.activeEmbedder?.providerId === id
@@ -295,7 +299,10 @@ export default function Config() {
     });
 
   const setActiveLLM = (providerId: string, modelId: string) =>
-    setCfg((c) => ({ ...c, activeLLM: { providerId, modelId } }));
+    setCfg((c) => ({ ...c, activeLLM: { ...c.activeLLM, providerId, modelId } }));
+
+  const setReasoningEffort = (reasoningEffort: string) =>
+    setCfg((c) => ({ ...c, activeLLM: { ...c.activeLLM, reasoningEffort: reasoningEffort as any } }));
 
   const setActiveEmbedder = (patch: Partial<ActiveEmbedder>) =>
     setCfg((c) => ({
@@ -644,6 +651,7 @@ export default function Config() {
             addProvider={addProvider}
             removeProvider={removeProvider}
             setActiveLLM={setActiveLLM}
+            setReasoningEffort={setReasoningEffort}
             test={testResult.llm}
             onTest={testLLM}
             onAutoSave={autoSaveSkipValidation}
@@ -786,13 +794,14 @@ function QQTab({ cfg, setQQ }: { cfg: BotConfig; setQQ: (k: keyof BotConfig['qq'
 }
 
 function LLMTab({
-  cfg, updateProvider, addProvider, removeProvider, setActiveLLM, test, onTest, onAutoSave,
+  cfg, updateProvider, addProvider, removeProvider, setActiveLLM, setReasoningEffort, test, onTest, onAutoSave,
 }: {
   cfg: BotConfig;
   updateProvider: (id: string, patch: Partial<LLMProvider>) => void;
   addProvider: (p: LLMProvider) => void;
   removeProvider: (id: string) => void;
   setActiveLLM: (providerId: string, modelId: string) => void;
+  setReasoningEffort: (v: string) => void;
   test?: { ok: boolean; text: string };
   onTest: () => void;
   onAutoSave: () => Promise<void>;
@@ -930,6 +939,22 @@ function LLMTab({
                   </span>
                 </div>
               )}
+            </Field>
+            <Field label="思考强度（推理模型）">
+              <select
+                className="select"
+                value={cfg.activeLLM.reasoningEffort ?? ''}
+                onChange={(e) => setReasoningEffort(e.target.value)}
+              >
+                <option value="">跟随服务端默认（不传）</option>
+                <option value="low">低 —— 推荐，省 token</option>
+                <option value="minimal">最低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+              </select>
+              <div className="text-xs text-ink-800/50 mt-1">
+                报「正文输出为空（因思考内容中存在违规内容）」时选「低」或「最低」
+              </div>
             </Field>
           </div>
         )}

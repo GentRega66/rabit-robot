@@ -473,6 +473,7 @@ export class NewBotEngine {
           msg,
           this.config.persona,
           recent,
+          this.config.activeLLM.reasoningEffort || undefined,
         );
         if (decision.reply) {
           willReply = true;
@@ -640,15 +641,61 @@ export class NewBotEngine {
     if (!key || !target) return this.ctx;
     const isDm = !msg.groupOpenid && !msg.guildId;
     const name = this.groupStore.get(key)?.name || (isDm ? '私聊' : msg.groupOpenid ? 'QQ 群' : '频道');
+    const reminderTools = this.reminders.buildTools({
+      key,
+      target,
+      name,
+      userId: msg.userId,
+      userName: msg.username,
+    });
+    const memTool = this.mem0?.enabled ? this.buildMemoryTool(msg, key) : null;
+    const builtinTools = memTool
+      ? {
+          toolInfos: [...reminderTools.toolInfos, ...memTool.toolInfos],
+          has: (n: string) => memTool.has(n) || reminderTools.has(n),
+          call: (n: string, a: any) => (memTool.has(n) ? memTool.call(n, a) : reminderTools.call(n, a)),
+        }
+      : reminderTools;
+    return { ...this.ctx, builtinTools };
+  }
+
+  /**
+   * 记忆检索工具：让她在「你还记得…吗」时自己去库里翻，而不是只依赖自动注入的 top-5。
+   * query 留空 → 按时间从最早翻，专门应付「更久远的事」。
+   */
+  private buildMemoryTool(msg: ChatMessage, key: string) {
+    const scope = { userId: msg.userId, agentId: key || undefined };
     return {
-      ...this.ctx,
-      builtinTools: this.reminders.buildTools({
-        key,
-        target,
-        name,
-        userId: msg.userId,
-        userName: msg.username,
-      }),
+      toolInfos: [
+        {
+          name: 'search_memory',
+          description:
+            '检索长期记忆库。对方问「你还记得…吗」「以前说过什么」「更早的事」，或需要回忆某个人/某件事时调用。' +
+            'query 填人名、事件或关键词；想按时间翻更早的事就把 query 留空，会返回最早的记忆。',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: '检索关键词（人名/事件/地点）；留空表示按时间从最早翻' },
+              limit: { type: 'number', description: '返回条数，默认 8，最多 20' },
+            },
+            required: [],
+          },
+        },
+      ],
+      has: (name: string) => name === 'search_memory',
+      call: async (_name: string, args: any) => {
+        const q = typeof args?.query === 'string' ? args.query : '';
+        const limit = Number.isFinite(Number(args?.limit)) ? Number(args.limit) : 8;
+        const rows = await this.mem0!.searchForTool(q, scope, limit);
+        logger.info(`[mem0-tool] search_memory q="${q.slice(0, 30)}" → ${rows.length} 条`);
+        if (!rows.length) return '没有检索到相关记忆。';
+        return rows
+          .map((r, i) => {
+            const d = r.created_at ? new Date(r.created_at).toISOString().slice(0, 10) : '未知日期';
+            return `${i + 1}. [${d}] ${r.memory}`;
+          })
+          .join('\n');
+      },
     };
   }
 

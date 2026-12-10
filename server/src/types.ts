@@ -40,6 +40,8 @@ export interface LLMProvider {
 export interface ActiveLLM {
   providerId: string;
   modelId: string;
+  /** 思考强度（部分推理模型/中转站需要），空 = 不传，跟随服务端默认 */
+  reasoningEffort?: '' | 'minimal' | 'low' | 'medium' | 'high';
 }
 
 /** 选择哪个 embedder 干活（可以和 activeLLM 不同 provider） */

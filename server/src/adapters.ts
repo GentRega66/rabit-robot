@@ -293,11 +293,12 @@ ${lines}`;
         ? { role: 'user', content: [{ type: 'text', text: userContent || '（发了张图片）' }, ...nativeParts] }
         : { role: 'user', content: userContent };
 
+      const effort = this.config.activeLLM.reasoningEffort || undefined;
       const callLLM = (target: { provider: LLMProvider; modelId: string }, msgs: any[]) =>
         tools.length
           ? chatWithTools(
             target.provider,
-            { model: target.modelId, messages: msgs, max_tokens: 400, temperature: 0.95 },
+            { model: target.modelId, messages: msgs, max_tokens: 400, temperature: 0.95, reasoning_effort: effort },
             tools,
             (name, args) => {
               if (ctx.builtinTools?.has(name)) return ctx.builtinTools.call(name, args);
@@ -305,7 +306,7 @@ ${lines}`;
               throw new Error(`未知工具：${name}`);
             },
           )
-          : chat(target.provider, { model: target.modelId, messages: msgs, max_tokens: 120, temperature: 0.95 });
+          : chat(target.provider, { model: target.modelId, messages: msgs, max_tokens: effort ? 400 : 120, temperature: 0.95, reasoning_effort: effort });
 
       // 主模型失败（敏感词拦截 / 网络抖动 / 额度）→ 依次试备用 provider，避免直接哑火
       const candidates = this.llmCandidates();

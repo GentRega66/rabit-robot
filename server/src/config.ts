@@ -36,7 +36,13 @@ export const schema = z.object({
   }).default({ appId: '', appSecret: '', sandbox: false }),
   mode: z.enum(['local', 'dsh']).default('local'),
   providers: z.array(providerSchema).default([]),
-  activeLLM: z.object({ providerId: z.string().default(''), modelId: z.string().default('') }).default({ providerId: '', modelId: '' }),
+  activeLLM: z
+    .object({
+      providerId: z.string().default(''),
+      modelId: z.string().default(''),
+      reasoningEffort: z.enum(['', 'minimal', 'low', 'medium', 'high']).default(''),
+    })
+    .default({ providerId: '', modelId: '', reasoningEffort: '' }),
   activeEmbedder: z.object({
     providerId: z.string().default(''),
     modelId: z.string().default(''),
@@ -356,7 +362,11 @@ export function loadConfig(cwd = process.cwd()): BotConfig {
   if (parsed.providers.length > 0) {
     const p = parsed.providers.find((x) => x.id === parsed.activeLLM.providerId) ?? parsed.providers[0];
     const m = p.models.find((x) => x.id === parsed.activeLLM.modelId) ?? p.models[0];
-    parsed.activeLLM = { providerId: p.id, modelId: m?.id ?? '' };
+    parsed.activeLLM = {
+      providerId: p.id,
+      modelId: m?.id ?? '',
+      reasoningEffort: parsed.activeLLM.reasoningEffort ?? '',
+    };
   }
 
   // 如果发生了迁移，自动写回 yaml 持久化
