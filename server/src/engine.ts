@@ -85,7 +85,7 @@ export class NewBotEngine {
     this.mood = new MoodStore(this.config);
     this.diary = new DiaryStore();
     this.evolution = new EvolutionStore();
-    this.coreMemory = new CoreMemoryStore(this.config.inner?.maxCoreMemories ?? 200);
+    this.coreMemory = new CoreMemoryStore();
     this.inner = new InnerLife(this.config, {
       diary: this.diary,
       evolution: this.evolution,

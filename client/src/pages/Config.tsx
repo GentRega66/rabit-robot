@@ -136,7 +136,6 @@ const emptyConfig: BotConfig = {
     coreMemory: true,
     subconscious: true,
     reflectIntervalMinutes: 5,
-    maxCoreMemories: 200,
     coreMemoryTopK: 6,
     recallMaxChars: 1500,
     modelId: '',
@@ -2150,13 +2149,6 @@ function InnerConfigTab({
         </div>
 
         <div className="grid md:grid-cols-3 gap-4 mt-5">
-          <Field label="核心记忆上限（条）" hint="20-1000">
-            <input
-              className="input" type="number" min={20} max={1000} step={10}
-              value={inner.maxCoreMemories}
-              onChange={(e) => setInner('maxCoreMemories', Math.max(20, Math.min(1000, +e.target.value)))}
-            />
-          </Field>
           <Field label="反思间隔（分钟）" hint="1-120，同一会话两次反思的最小间隔">
             <input
               className="input" type="number" min={1} max={120}

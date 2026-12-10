@@ -703,7 +703,7 @@ app.post('/api/groups/:guildId/pending-aliases/ignore', (req, res) => {
 
 // ---------- 内心生活：日记 / 自我进化 / 核心记忆 ----------
 app.get('/api/inner/diary', (req, res) => {
-  res.json(engine.diary.list(Number(req.query.limit) || 100));
+  res.json(engine.diary.list(Number(req.query.limit) || 10000));
 });
 
 app.get('/api/inner/diary/search', (req, res) => {
@@ -730,7 +730,7 @@ app.delete('/api/inner/diary/:id', (req, res) => {
 });
 
 app.get('/api/inner/evolution', (_req, res) => {
-  res.json(engine.evolution.list(200));
+  res.json(engine.evolution.list(5000));
 });
 
 app.post('/api/inner/evolution/:id/decide', (req, res) => {
@@ -744,7 +744,7 @@ app.post('/api/inner/evolution/:id/decide', (req, res) => {
 });
 
 app.get('/api/inner/memories', (req, res) => {
-  res.json(engine.coreMemory.list(Number(req.query.limit) || 200));
+  res.json(engine.coreMemory.list(Number(req.query.limit) || 10000));
 });
 
 app.post('/api/inner/memories', (req, res) => {

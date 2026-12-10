@@ -9,8 +9,6 @@ import type { DiaryEntry } from './types.js';
 import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 
-const MAX_ENTRIES = 2000;
-
 /** 去掉标点、统一小写，中文按字、英文按词 */
 function normalize(s: string): string {
   return s.toLowerCase().replace(/[^\p{Script=Han}a-z0-9]+/gu, ' ').trim();
@@ -54,7 +52,6 @@ export class DiaryStore {
       ...input,
     };
     this.entries.push(entry);
-    if (this.entries.length > MAX_ENTRIES) this.entries = this.entries.slice(-MAX_ENTRIES);
     this.save();
     logger.info(`[diary] 记下一条：${entry.trigger.slice(0, 40)}`);
     return entry;

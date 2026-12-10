@@ -213,7 +213,6 @@ export const schema = z.object({
     coreMemory: z.boolean().default(true),
     subconscious: z.boolean().default(true),
     reflectIntervalMinutes: z.number().min(1).max(120).default(5),
-    maxCoreMemories: z.number().min(20).max(1000).default(200),
     /** recall() 语义召回核心记忆时取前多少条（不再硬编码） */
     coreMemoryTopK: z.number().min(1).max(15).default(6),
     /** recall() 返回的整个 innerBlock 总字节上限（超出时从尾部丢段，避免一次性拼进太多） */
@@ -227,7 +226,6 @@ export const schema = z.object({
     coreMemory: true,
     subconscious: true,
     reflectIntervalMinutes: 5,
-    maxCoreMemories: 200,
     coreMemoryTopK: 6,
     recallMaxChars: 1500,
     modelId: '',

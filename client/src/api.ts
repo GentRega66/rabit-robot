@@ -220,7 +220,6 @@ export interface InnerConfig {
   coreMemory: boolean;
   subconscious: boolean;
   reflectIntervalMinutes: number;
-  maxCoreMemories: number;
   coreMemoryTopK: number;
   recallMaxChars: number;
   modelId: string;

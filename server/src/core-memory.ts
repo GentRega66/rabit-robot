@@ -15,14 +15,9 @@ export class CoreMemoryStore {
   private items: CoreMemory[] = [];
   private filePath: string;
 
-  constructor(private maxItems = 200, filePath = path.join(DATA_DIR, 'core-memory.json')) {
+  constructor(filePath = path.join(DATA_DIR, 'core-memory.json')) {
     this.filePath = path.resolve(filePath);
     this.load();
-  }
-
-  setLimit(max: number) {
-    this.maxItems = Math.max(20, max);
-    this.trim();
   }
 
   add(input: Omit<CoreMemory, 'id' | 'at'> & { at?: number }): CoreMemory | null {
@@ -39,7 +34,6 @@ export class CoreMemoryStore {
       emotion: Math.max(1, Math.min(5, Math.round(input.emotion ?? 3))),
     };
     this.items.push(item);
-    this.trim();
     this.save();
     logger.info(`[core-memory] 记住：${text} (情绪 ${item.emotion})`);
     return item;
@@ -72,13 +66,6 @@ export class CoreMemoryStore {
 
   get size(): number {
     return this.items.length;
-  }
-
-  /** 超出上限时：先淘汰情绪最低的，其次最旧的 */
-  private trim() {
-    if (this.items.length <= this.maxItems) return;
-    this.items.sort((a, b) => b.emotion - a.emotion || b.at - a.at);
-    this.items = this.items.slice(0, this.maxItems);
   }
 
   private load() {

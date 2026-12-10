@@ -9,8 +9,6 @@ import type { EvolutionNote } from './types.js';
 import { DATA_DIR } from './paths.js';
 import { logger } from './logger.js';
 
-const MAX_NOTES = 500;
-
 export class EvolutionStore {
   private notes: EvolutionNote[] = [];
   private filePath: string;
@@ -28,7 +26,6 @@ export class EvolutionStore {
       ...input,
     };
     this.notes.push(note);
-    if (this.notes.length > MAX_NOTES) this.notes = this.notes.slice(-MAX_NOTES);
     this.save();
     logger.info(`[evolution] 新草稿：${note.trait} → ${note.to.slice(0, 30)}`);
     return note;

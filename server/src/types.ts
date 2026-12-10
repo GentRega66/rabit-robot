@@ -440,8 +440,6 @@ export interface InnerConfig {
   subconscious: boolean;
   /** 同一会话两次反思的最小间隔（分钟） */
   reflectIntervalMinutes: number;
-  /** 核心记忆上限，满了先淘汰情绪强度最低的 */
-  maxCoreMemories: number;
   /** recall() 语义召回核心记忆时取前多少条 */
   coreMemoryTopK: number;
   /** recall() 返回的整个 innerBlock 总字节上限 */

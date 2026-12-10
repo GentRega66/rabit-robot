@@ -47,7 +47,6 @@ export class InnerLife {
 
   setConfig(config: BotConfig) {
     this.config = config;
-    this.stores.coreMemory.setLimit(config.inner?.maxCoreMemories ?? 200);
   }
 
   private get enabled(): boolean {
