@@ -253,6 +253,98 @@ export class Mem0Client {
     }
   }
 
+  /**
+   * 供 search_memory 工具使用：按关键词检索（群 + 人），
+   * query 为空时退回「最早的记忆」，专门应付「更久远的事你还记得吗」这类没有实体的提问。
+   */
+  async searchForTool(
+    query: string,
+    scope: { userId?: string; agentId?: string },
+    limit = 8,
+  ): Promise<Mem0Memory[]> {
+    const n = Math.max(1, Math.min(20, limit || 8));
+    const q = String(query ?? '').trim();
+    if (!q) return this.oldest(scope, n);
+
+    const lists = await Promise.all([
+      scope.agentId ? this.search(q, { agentId: scope.agentId }, n) : Promise.resolve([]),
+      scope.userId ? this.search(q, { userId: scope.userId }, n) : Promise.resolve([]),
+    ]);
+    const kw = await this.keywordSearch(q, n);
+
+    const merged = new Map<string, Mem0Memory>();
+    for (const x of [...lists.flat(), ...kw]) {
+      if (x?.id && !merged.has(x.id)) merged.set(x.id, x);
+    }
+    let out = [...merged.values()];
+    // 作用域内没命中时，允许全局兜底（老记忆可能挂在别的群或历史 user_id 下）
+    if (!out.length) out = await this.searchAll(q, n);
+    const sorted = out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, n);
+    if (sorted.some((x) => !x.created_at)) await this.fillDates(sorted);
+    return sorted;
+  }
+
+  /** 按时间正序取最早的一批记忆 */
+  async oldest(scope: { userId?: string; agentId?: string }, limit = 8): Promise<Mem0Memory[]> {
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return [];
+    const Database = (await import('better-sqlite3')).default;
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const rows = db.prepare('SELECT payload FROM vectors').all() as { payload: string }[];
+      const out: Mem0Memory[] = [];
+      for (const { payload } of rows) {
+        try {
+          const j = JSON.parse(payload);
+          // scope 是「或」关系：本群 或 本人 命中即可（与 adapter 的召回语义一致）
+          const inGroup = !!scope.agentId && j.agent_id === scope.agentId;
+          const isUser = !!scope.userId && j.user_id === scope.userId;
+          if (!inGroup && !isUser) continue;
+          const createdAt = j.createdAt ?? j.created_at;
+          if (!createdAt) continue;
+          out.push({
+            id: j.hash ?? j.id ?? '',
+            memory: j.data ?? j.memory ?? '',
+            user_id: j.user_id ?? null,
+            agent_id: j.agent_id ?? null,
+            created_at: createdAt,
+          });
+        } catch { /* 跳过脏 payload */ }
+      }
+      out.sort((a, b) => new Date(a.created_at!).getTime() - new Date(b.created_at!).getTime());
+      return out.slice(0, Math.max(1, Math.min(20, limit)));
+    } catch (e: any) {
+      logger.warn('[mem0] oldest failed', e?.message ?? e);
+      return [];
+    } finally {
+      db.close();
+    }
+  }
+
+  /** mem0 的 search 结果不带时间，从 vectors.db 补上 createdAt，供工具输出日期 */
+  private async fillDates(list: Mem0Memory[]): Promise<void> {
+    const ids = list.filter((x) => !x.created_at && x.id).map((x) => x.id);
+    if (!ids.length) return;
+    const dbPath = path.join(this.dataDir, 'vectors.db');
+    if (!fs.existsSync(dbPath)) return;
+    const Database = (await import('better-sqlite3')).default;
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const placeholders = ids.map(() => '?').join(',');
+      const rows = db
+        .prepare(`SELECT id, json_extract(payload, '$.createdAt') AS createdAt FROM vectors WHERE id IN (${placeholders})`)
+        .all(...ids) as { id: string; createdAt: string | null }[];
+      const map = new Map(rows.map((r) => [r.id, r.createdAt]));
+      for (const m of list) {
+        if (!m.created_at && map.get(m.id)) m.created_at = map.get(m.id)!;
+      }
+    } catch (e: any) {
+      logger.warn('[mem0] fillDates failed', e?.message ?? e);
+    } finally {
+      db.close();
+    }
+  }
+
   static compileContextBlock(memories: Mem0Memory[]): string {
     if (!memories.length) return '';
     const lines = memories
