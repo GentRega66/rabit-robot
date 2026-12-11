@@ -44,6 +44,31 @@ function usageOpenAI(u: any): UsageNumbers | null {
   return makeUsage(u.prompt_tokens ?? u.input_tokens, u.completion_tokens ?? u.output_tokens, u.total_tokens);
 }
 
+/**
+ * 中转站报错时尝试从错误体里提取 usage。
+ * 我们的错误格式是 `${status}: ${response body}`，中转站有时候会在 JSON 错误体里夹带 usage
+ * （尤其是 400 违规 / 429 限流时模型已跑了思考但正文为空）。
+ */
+function tryParseUsageFromError(e: unknown): { usage: UsageNumbers | null } {
+  if (!e) return { usage: null };
+  const msg = (e as any).message ?? String(e);
+  const jsonMatch = msg.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const j = JSON.parse(jsonMatch[0]);
+      const u = j?.usage ?? j?.error?.usage;
+      if (u && (u.prompt_tokens || u.input_tokens)) {
+        return { usage: usageOpenAI(u) };
+      }
+      const gm = j?.usageMetadata;
+      if (gm && (gm.promptTokenCount || gm.candidatesTokenCount)) {
+        return { usage: usageGemini(gm) };
+      }
+    } catch { /* JSON 不完整，忽略 */ }
+  }
+  return { usage: null };
+}
+
 function usageAnthropic(u: any): UsageNumbers | null {
   if (!u || typeof u !== 'object') return null;
   const input = n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens);
@@ -223,17 +248,27 @@ async function fetchWithRetry(url: string, init: RequestInit, retries = 2): Prom
 
 export async function chat(p: LLMProvider, opts: ChatOptions): Promise<string> {
   let r: RawCall;
-  switch (p.protocol) {
-    case 'openai-chat':
-    case 'openai-response':
-      r = await chatOpenAI(p, opts);
-      break;
-    case 'anthropic-messages':
-      r = await chatAnthropic(p, opts);
-      break;
-    case 'gemini-generate':
-      r = await chatGemini(p, opts);
-      break;
+  try {
+    switch (p.protocol) {
+      case 'openai-chat':
+      case 'openai-response':
+        r = await chatOpenAI(p, opts);
+        break;
+      case 'anthropic-messages':
+        r = await chatAnthropic(p, opts);
+        break;
+      case 'gemini-generate':
+        r = await chatGemini(p, opts);
+        break;
+      default:
+        throw new Error(`不支持的协议: ${p.protocol}`);
+    }
+  } catch (e) {
+    // HTTP 失败时中转站可能已经消耗了 token（思考吃光、429 限流等）。
+    // 尝试从错误响应体里解析 usage，能拿到就按实际记录；否则记 missing。
+    const parsed = tryParseUsageFromError(e);
+    record(p, opts.model, 'chat', parsed.usage, { requests: 1, missingUsage: parsed.usage ? 0 : 1 });
+    throw e;
   }
   record(p, opts.model, 'chat', r.usage);
   return r.text;
@@ -250,19 +285,27 @@ export interface VisionOptions {
 
 export async function visionChat(p: LLMProvider, opts: VisionOptions): Promise<string> {
   let r: RawCall;
-  switch (p.protocol) {
-    case 'openai-chat':
-      r = await visionOpenAI(p, opts, false);
-      break;
-    case 'openai-response':
-      r = await visionOpenAI(p, opts, true);
-      break;
-    case 'anthropic-messages':
-      r = await visionAnthropic(p, opts);
-      break;
-    case 'gemini-generate':
-      r = await visionGemini(p, opts);
-      break;
+  try {
+    switch (p.protocol) {
+      case 'openai-chat':
+        r = await visionOpenAI(p, opts, false);
+        break;
+      case 'openai-response':
+        r = await visionOpenAI(p, opts, true);
+        break;
+      case 'anthropic-messages':
+        r = await visionAnthropic(p, opts);
+        break;
+      case 'gemini-generate':
+        r = await visionGemini(p, opts);
+        break;
+      default:
+        throw new Error(`不支持的协议: ${p.protocol}`);
+    }
+  } catch (e) {
+    const parsed = tryParseUsageFromError(e);
+    record(p, opts.model, 'vision', parsed.usage, { requests: 1, missingUsage: parsed.usage ? 0 : 1 });
+    throw e;
   }
   record(p, opts.model, 'vision', r.usage);
   return r.text;
