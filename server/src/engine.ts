@@ -63,6 +63,12 @@ export class NewBotEngine {
   private chorus = new Map<string, { sig: string; at: number }>();
   /** 每个会话一个串行队列：正在处理 + 待处理缓冲 */
   private queues = new Map<string, SessionQueueState>();
+  /**
+   * 彩蛋：大文豪模式 per-session 剩余回复条数计数器。
+   * key = sessionKey，value = 还剩多少条要按 writer 风格回复；
+   * 每条 writer 回复后自动 -1，归零就从 Map 里移除。
+   */
+  private writerMode = new Map<string, number>();
   /** 记忆整理缓冲：攒够几句再抽事实，避免单句丢上下文 */
   private memBatch = new Map<string, {
     lines: string[];
@@ -612,8 +618,37 @@ export class NewBotEngine {
     if (!willReply) return;
     if (!replyReason) replyReason = 'atBot';
 
-    logger.info(`[engine] 接话 (${replyReason}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
-    const reply = await this.adapter.handle(msg, this.buildMsgContext(msg, key), recent);
+    // ===== 彩蛋：大文豪模式（仅 Gemini 模型） =====
+    // 判断是不是 Gemini：原生 Gemini API（protocol=gemini-generate）或走 openai-compatible 中转站但 modelId 包含 gemini
+    let writerMode = false;
+    const wmcfg = this.config.reply?.writerMode;
+    if (wmcfg?.enabled) {
+      const triggerRe = new RegExp(wmcfg.trigger ?? '启动?大文豪模式|大文豪模式|文豪模式|进入大文豪');
+      if (triggerRe.test(msg.content)) {
+        const provider = getActiveProvider(this.config);
+        const modelId = this.config.activeLLM.modelId;
+        const isGemini = provider?.protocol === 'gemini-generate'
+          || (modelId && /gemini/i.test(modelId))
+          || (provider?.id && /gemini/i.test(provider.id));
+        if (isGemini) {
+          const n = Math.min(10, Math.max(1, wmcfg.replies ?? 2));
+          this.writerMode.set(key, n);
+          logger.info(`[writerMode] ✨ 触发！会话 ${key.slice(0, 8)}… 接下来 ${n} 条回复走大文豪风格（model=${provider?.id}/${modelId}）`);
+        } else {
+          logger.debug(`[writerMode] 触发词命中但当前模型不是 Gemini（${provider?.id}/${modelId}），忽略`);
+        }
+      }
+      writerMode = (this.writerMode.get(key) ?? 0) > 0;
+    }
+
+    logger.info(`[engine] 接话 (${replyReason}${writerMode ? ' · 文豪' : ''}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
+    const reply = await this.adapter.handle(
+      msg,
+      this.buildMsgContext(msg, key),
+      recent,
+      { writerMode },
+    );
+
     if (reply) {
       // 私聊走 C2C 接口；群/频道维持原逻辑
       reply.dm = !msg.groupOpenid && !msg.guildId;
@@ -625,6 +660,17 @@ export class NewBotEngine {
       this.noteBotForMemory(key, reply.content);
       // 内心生活：反思这轮对话，决定要不要写日记 / 进化草稿 / 核心记忆（异步，不阻塞）
       this.inner?.observeExchange(key || 'dm', msg, reply.content);
+
+      // writerMode 计数器 -1（只有 adapter 真给出了回复才算数；should-reply 那条 writer 不算）
+      if (writerMode) {
+        const left = (this.writerMode.get(key) ?? 1) - 1;
+        if (left <= 0) {
+          this.writerMode.delete(key);
+          logger.info(`[writerMode] ${key.slice(0, 8)}… 文豪模式结束，恢复正常`);
+        } else {
+          this.writerMode.set(key, left);
+        }
+      }
     }
   }
 

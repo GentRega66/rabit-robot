@@ -73,6 +73,17 @@ export const schema = z.object({
       maxLines: z.number().min(2).max(30).default(10),
       lineMaxChars: z.number().min(20).max(300).default(120),
     }).default({ maxLines: 10, lineMaxChars: 120 }),
+    queue: z.object({
+      enabled: z.boolean().default(false),
+      mergeWindowMs: z.number().min(0).max(3000).default(600),
+      maxMergeCount: z.number().min(2).max(15).default(6),
+      maxMergeChars: z.number().min(200).max(3000).default(1000),
+    }).optional(),
+    writerMode: z.object({
+      enabled: z.boolean().default(false),
+      replies: z.number().min(1).max(10).default(2),
+      trigger: z.string().default('启动?大文豪模式|大文豪模式|文豪模式|进入大文豪'),
+    }).optional(),
   }).default({ mode: 'diving', probability: 0.08, keywords: [], transcript: { maxLines: 10, lineMaxChars: 120 } }),
   knowledge: z.object({
     enabled: z.boolean().default(true),

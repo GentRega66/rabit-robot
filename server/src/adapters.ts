@@ -1,4 +1,4 @@
-import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, LLMProvider, TranscriptLine } from './types.js';
+import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, HandleOptions, LLMProvider, TranscriptLine } from './types.js';
 import { sessionKeyOf } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat, chatWithTools } from './llm-provider.js';
@@ -97,7 +97,7 @@ export class LocalLLMAdapter implements ChatAdapter {
     return parts;
   }
 
-  async handle(msg: ChatMessage, ctx: BotContext, recent: TranscriptLine[] = []): Promise<BotReply | null> {
+  async handle(msg: ChatMessage, ctx: BotContext, recent: TranscriptLine[] = [], opts?: HandleOptions): Promise<BotReply | null> {
     // engine 已经做了 shouldReply 判定，adapter 直接处理即可
     // 不再用 atBot 过滤了
     const llm = this.getActiveLLM();
@@ -294,11 +294,32 @@ ${lines}`;
         : { role: 'user', content: userContent };
 
       const effort = this.config.activeLLM.reasoningEffort || undefined;
+
+      // ===== 彩蛋：大文豪模式 =====
+      // 覆盖人格里"单条 40 字以内"那条硬限制，让 Gemini 能放飞写长段华丽辞藻。
+      let writerMode = opts?.writerMode ?? false;
+      if (writerMode) {
+        systemPrompt += `
+
+# 🎭 彩蛋：大文豪模式已激活（覆盖人格里的回复长度限制）
+当前这条回复，请完全抛弃"单条 40 字以内"的约束。
+用你最华丽、最浪漫、最有画面感的文风来写——可以写 200-400 字甚至更长的段落，
+善用比喻、拟人、排比、通感等修辞，引用古诗词意象、四季意象、日月星辰、花草树木、风露烟霞，
+让每一句话都像一幅画、一首诗。可以稍微书面化一点，不用口语。
+记住你平时的人设和语调和语气习惯，但**文风的华丽程度**请拉到最大。`;
+        logger.info(`[adapter:local] ✨ 大文豪模式 → ${llm.modelId}`);
+      }
+
+      // writerMode 时放大 max_tokens，避免物理长度上限把华丽辞藻截断
+      const baseMaxTokens = writerMode
+        ? (effort ? 1500 : 1000)
+        : (effort ? 400 : 120);
+
       const callLLM = (target: { provider: LLMProvider; modelId: string }, msgs: any[]) =>
         tools.length
           ? chatWithTools(
             target.provider,
-            { model: target.modelId, messages: msgs, max_tokens: 400, temperature: 0.95, reasoning_effort: effort },
+            { model: target.modelId, messages: msgs, max_tokens: Math.max(400, baseMaxTokens), temperature: 0.95, reasoning_effort: effort },
             tools,
             (name, args) => {
               if (ctx.builtinTools?.has(name)) return ctx.builtinTools.call(name, args);
@@ -306,7 +327,7 @@ ${lines}`;
               throw new Error(`未知工具：${name}`);
             },
           )
-          : chat(target.provider, { model: target.modelId, messages: msgs, max_tokens: effort ? 400 : 120, temperature: 0.95, reasoning_effort: effort });
+          : chat(target.provider, { model: target.modelId, messages: msgs, max_tokens: baseMaxTokens, temperature: 0.95, reasoning_effort: effort });
 
       // 主模型失败（敏感词拦截 / 网络抖动 / 额度）→ 依次试备用 provider，避免直接哑火
       const candidates = this.llmCandidates();
@@ -411,7 +432,7 @@ export class DSHAdapter implements ChatAdapter {
     private groupStore?: GroupStore,
   ) {}
 
-  async handle(msg: ChatMessage, ctx: BotContext, _recent?: TranscriptLine[]): Promise<BotReply | null> {
+  async handle(msg: ChatMessage, ctx: BotContext, _recent?: TranscriptLine[], _opts?: HandleOptions): Promise<BotReply | null> {
     if (!msg.atBot) return null;
     if (!ctx.config.dsh.endpoint) {
       logger.warn('[adapter:dsh] dsh.endpoint 未配置');

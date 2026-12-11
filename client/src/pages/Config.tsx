@@ -2011,6 +2011,71 @@ function InteractTab({
         </div>
       </Card>
 
+      <Card title="彩蛋 · 大文豪模式" icon="sparkles">
+        <p className="text-sm text-ink-800/60 mb-4">
+          一个隐藏彩蛋：群里有人说「启动大文豪模式」时，接下来 N 条回复自动改用华丽辞藻、
+          长段落、比喻拟人排比等修辞，像在写诗一样。<b>仅对 Gemini 模型生效</b>，
+          其他模型时触发词被当作普通聊天，不会触发任何特殊行为。
+        </p>
+
+        {/* 判断当前是不是 Gemini */}
+        {(() => {
+          const active = cfg.providers.find((p) => p.id === cfg.activeLLM?.providerId);
+          const isGemini = active?.protocol === 'gemini-generate';
+          return (
+            !isGemini && (
+              <div className="rounded-2xl bg-sand-100/60 border border-sand-300/60 p-3 text-xs text-sand-700 mb-4">
+                ⚠️ 当前激活的大模型是 <b>{active?.name ?? active?.id ?? '(未配置)'}</b>（协议 {active?.protocol ?? '—'}），
+                不是 Gemini。开启后触发词不会触发任何特殊行为，但开关本身仍可保存，
+                切到 Gemini 模型后自动生效。
+              </div>
+            )
+          );
+        })()}
+
+        <Checkbox
+          label="启用大文豪模式彩蛋"
+          checked={!!cfg.reply?.writerMode?.enabled}
+          onChange={(v) => setReply('writerMode', {
+            enabled: v,
+            replies: cfg.reply?.writerMode?.replies ?? 2,
+            trigger: cfg.reply?.writerMode?.trigger ?? '启动?大文豪模式|大文豪模式|文豪模式|进入大文豪',
+          })}
+        />
+
+        <div className="grid md:grid-cols-2 gap-4 mt-5">
+          <Field label="每次「启动」触发几条华丽回复" hint="1-10">
+            <input
+              className="input" type="number" min={1} max={10}
+              value={cfg.reply?.writerMode?.replies ?? 2}
+              onChange={(e) => setReply('writerMode', {
+                enabled: !!cfg.reply?.writerMode?.enabled,
+                replies: Math.max(1, Math.min(10, +e.target.value)),
+                trigger: cfg.reply?.writerMode?.trigger ?? '启动?大文豪模式|大文豪模式|文豪模式|进入大文豪',
+              })}
+            />
+          </Field>
+          <Field label="触发词（正则）" hint="默认匹配「启动大文豪模式 / 文豪模式 / 进入大文豪」">
+            <input
+              className="input"
+              value={cfg.reply?.writerMode?.trigger ?? '启动?大文豪模式|大文豪模式|文豪模式|进入大文豪'}
+              onChange={(e) => setReply('writerMode', {
+                enabled: !!cfg.reply?.writerMode?.enabled,
+                replies: cfg.reply?.writerMode?.replies ?? 2,
+                trigger: e.target.value,
+              })}
+            />
+          </Field>
+        </div>
+
+        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
+          使用方法：在群里跟她说「启动大文豪模式」或任何匹配触发词的话，
+          她接下来 N 条回复（N=上面配置的值）会突然变得诗兴大发，像被点了写作 BUFF 一样，
+          用完自动恢复正常。说「文豪模式」被触发词匹配到时，那一条消息本身如果被判定为该回，
+          也会走文豪风格（第一次可能会看到"哦？怎么突然变诗人了"的过渡感）。
+        </div>
+      </Card>
+
       <Card title="情绪状态机" icon="heart">
         <p className="text-sm text-ink-800/60 mb-4">
           让她有自己的心情，而不是每条消息都一个语气。心情 / 压力 / 疲惫会随聊天慢慢变化，

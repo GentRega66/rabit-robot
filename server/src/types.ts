@@ -105,7 +105,17 @@ export interface TranscriptLine {
 
 export interface ChatAdapter {
   readonly name: string;
-  handle(msg: ChatMessage, ctx: BotContext, recent?: TranscriptLine[]): Promise<BotReply | null>;
+  handle(msg: ChatMessage, ctx: BotContext, recent?: TranscriptLine[], opts?: HandleOptions): Promise<BotReply | null>;
+}
+
+/** adapter.handle 的可选控制参数 */
+export interface HandleOptions {
+  /**
+   * 彩蛋：大文豪模式。开启时：
+   * - system prompt 追加一段风格描述（华丽辞藻、长段、比喻、拟人等）
+   * - max_tokens 从常规 120/400 放大到 1000/1500
+   */
+  writerMode?: boolean;
 }
 
 export interface BotContext {
@@ -477,6 +487,18 @@ export interface ReplyConfig {
     maxMergeCount?: number;
     /** 合并后的消息内容总长度上限（字），超过就截断 */
     maxMergeChars?: number;
+  };
+  /**
+   * 彩蛋：大文豪模式 —— 仅 Gemini 模型生效。
+   * 群里有人说「启动大文豪模式」时，接下来 N 条回复自动改用华丽辞藻、长段落、修辞丰富的文风。
+   * 关闭/不是 Gemini 模型时这句话被当作普通聊天，不会触发任何特殊行为。
+   */
+  writerMode?: {
+    enabled: boolean;
+    /** 说一次「启动」后自动生效的回复条数，默认 2，最多 5 */
+    replies?: number;
+    /** 触发关键词（正则），默认匹配「启动大文豪模式」「大文豪模式」「文豪模式」「进入大文豪」 */
+    trigger?: string;
   };
 }
 

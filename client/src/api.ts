@@ -127,6 +127,17 @@ export interface ReplyConfig {
     maxLines: number;
     lineMaxChars: number;
   };
+  queue?: {
+    enabled: boolean;
+    mergeWindowMs?: number;
+    maxMergeCount?: number;
+    maxMergeChars?: number;
+  };
+  writerMode?: {
+    enabled: boolean;
+    replies?: number;
+    trigger?: string;
+  };
 }
 
 export interface ProactiveConfig {
