@@ -2018,14 +2018,16 @@ function InteractTab({
           其他模型时触发词被当作普通聊天，不会触发任何特殊行为。
         </p>
 
-        {/* 判断当前是不是 Gemini */}
+        {/* 判断当前是不是 Gemini —— 和后端 engine.ts 逻辑对齐 */}
         {(() => {
           const active = cfg.providers.find((p) => p.id === cfg.activeLLM?.providerId);
-          const isGemini = active?.protocol === 'gemini-generate';
+          const modelId = cfg.activeLLM?.modelId ?? '';
+          const isGemini = active?.protocol === 'gemini-generate'
+            || (!!modelId && /gemini/i.test(modelId));
           return (
             !isGemini && (
               <div className="rounded-2xl bg-sand-100/60 border border-sand-300/60 p-3 text-xs text-sand-700 mb-4">
-                ⚠️ 当前激活的大模型是 <b>{active?.name ?? active?.id ?? '(未配置)'}</b>（协议 {active?.protocol ?? '—'}），
+                ⚠️ 当前激活的大模型是 <b>{active?.name ?? active?.id ?? '(未配置)'}</b> / <code>{modelId || '(未配置模型)'}</code>，
                 不是 Gemini。开启后触发词不会触发任何特殊行为，但开关本身仍可保存，
                 切到 Gemini 模型后自动生效。
               </div>
