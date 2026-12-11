@@ -465,6 +465,19 @@ export interface ReplyConfig {
     /** 单条最大字符数 */
     lineMaxChars: number;
   };
+  /**
+   * 消息节奏控制：模型慢、消息多时把同一会话的消息串行化 + 合并，避免刷屏。
+   * 开启后每个会话同时只跑 1 条 LLM 请求；处理期间进来的消息按窗口合并。
+   */
+  queue?: {
+    enabled: boolean;
+    /** 正在处理的消息完成后，等多少 ms 再把合并的消息丢给模型（给消息窗口一个缓冲） */
+    mergeWindowMs?: number;
+    /** 单次合并最多收多少条，超过就分批 */
+    maxMergeCount?: number;
+    /** 合并后的消息内容总长度上限（字），超过就截断 */
+    maxMergeChars?: number;
+  };
 }
 
 // ================== 知识库 ==================

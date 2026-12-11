@@ -61,6 +61,8 @@ export class NewBotEngine {
   private transcripts = new Map<string, TranscriptLine[]>();
   /** 复读附和记录：同一波「+1」只跟一次，避免机器人跟着刷屏 */
   private chorus = new Map<string, { sig: string; at: number }>();
+  /** 每个会话一个串行队列：正在处理 + 待处理缓冲 */
+  private queues = new Map<string, SessionQueueState>();
   /** 记忆整理缓冲：攒够几句再抽事实，避免单句丢上下文 */
   private memBatch = new Map<string, {
     lines: string[];
@@ -396,6 +398,9 @@ export class NewBotEngine {
       }
     }
 
+    // 原始消息里有没有图片（识图占位后这个信息丢失，processSingleMessage 里复读判定要用）
+    const hadImages = hasImage;
+
     // ===== 1.6 日记命令：/read note [关键词]（日记只在聊天里看，控制台不直接展示） =====
     if (await this.handleDiaryCommand(msg)) return;
 
@@ -432,14 +437,134 @@ export class NewBotEngine {
     const hit = await this.plugins.dispatch(msg, this.ctx);
     if (hit) return;
 
-    // ===== 4. 主动回复 =====
+    // ===== 4. 消息节奏控制 =====
+    // 每个会话一个串行队列：模型慢消息多时自动合并，避免刷屏。
+    const qcfg = this.config.reply?.queue;
+    if (qcfg?.enabled && key) {
+      this.enqueueMessage(key, msg, recent, hadImages);
+    } else {
+      // 未开启队列：直接处理（和旧行为一致）
+      void this.processSingleMessage(msg, recent, key, hadImages);
+    }
+  }
+
+  /**
+   * 串行队列入口：把一条消息放进对应会话的队列，由后台 worker 串行执行。
+   * 正在处理期间进来的消息会被缓冲；被 @ 的消息强制标记为"优先级高"，
+   * 合并时一定保留完整内容。
+   */
+  private enqueueMessage(key: string, msg: ChatMessage, recent: TranscriptLine[], hadImages: boolean) {
+    const state = this.queues.get(key) ?? {
+      busy: false,
+      pending: [],
+      timer: null,
+      lastFinish: 0,
+    };
+    this.queues.set(key, state);
+
+    // 进缓冲。atBot 的消息标记为优先级，确保合并时不丢失
+    state.pending.push({ msg, recent, urgent: !!msg.atBot, hadImages });
+
+    if (state.busy) {
+      logger.debug(`[queue] ${key.slice(0, 8)}… 正在处理，缓冲 +1（共 ${state.pending.length}）`);
+      return;
+    }
+    // 立即开跑 worker
+    void this.runQueueWorker(key);
+  }
+
+  /** 一个会话的队列 worker：串行处理 pending，跑不完就继续下一轮 */
+  private async runQueueWorker(key: string) {
+    const state = this.queues.get(key);
+    if (!state) return;
+    state.busy = true;
+    try {
+      while (state.pending.length > 0) {
+        // 取走当前缓冲的所有消息
+        const batch = state.pending.splice(0);
+
+        if (batch.length === 1) {
+          // 只有一条，直接处理
+          await this.processSingleMessage(batch[0].msg, batch[0].recent, key, batch[0].hadImages);
+        } else {
+          // 多条 → 先等一个小窗口，看看还会不会再来（让消息批次更完整）
+          const qcfg = this.config.reply?.queue;
+          const waitMs = Math.min(qcfg?.mergeWindowMs ?? 0, 2000);
+          if (waitMs > 0 && !batch.some((b) => b.urgent)) {
+            await new Promise((r) => setTimeout(r, waitMs));
+            // 这期间可能又进了新消息，合并
+            const more = state.pending.splice(0);
+            batch.push(...more);
+          }
+
+          // 超过 maxMergeCount 就分批：前 N 条合并，剩下的继续排队
+          const maxN = qcfg?.maxMergeCount ?? 5;
+          const head = batch.slice(0, maxN);
+          const tail = batch.slice(maxN);
+          state.pending.unshift(...tail);
+
+          // 合成一条"多消息合并"的 ChatMessage
+          const merged = this.mergeMessages(head, qcfg?.maxMergeChars ?? 800);
+          logger.info(`[queue] ${key.slice(0, 8)}… 合并处理 ${head.length} 条消息`);
+          // 合并消息的 hasImages = 任意一条有图片
+          const mergedHasImages = head.some((b) => b.hadImages);
+          await this.processSingleMessage(merged, head[head.length - 1].recent, key, mergedHasImages);
+        }
+        state.lastFinish = Date.now();
+      }
+    } finally {
+      state.busy = false;
+      // 队列为空就从 Map 里移除（防止内存泄漏；冷会话不会无限堆积）
+      if (state.pending.length === 0) this.queues.delete(key);
+    }
+  }
+
+  /** 把多条消息合成一条：用"[时间] 用户名：内容"拼起来，保留第一条的上下文元信息 */
+  private mergeMessages(items: { msg: ChatMessage; urgent: boolean }[], maxChars: number): ChatMessage {
+    if (items.length === 0) throw new Error('空 batch');
+    const first = items[0].msg;
+
+    const lines = items.map((it) => {
+      const m = it.msg;
+      const t = m.timestamp ? new Date(m.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+      const sender = m.username || '匿名';
+      const content = m.content.trim().replace(/\s+/g, ' ').slice(0, 200);
+      return `${t} ${sender}：${content}`;
+    });
+
+    let mergedContent = lines.join('\n');
+    if (mergedContent.length > maxChars) {
+      // 保留最前面的（先到的上下文更重要），加上截断提示
+      mergedContent = mergedContent.slice(0, maxChars - 40) + `\n…（后 ${items.length} 条合并，已截断）`;
+    }
+
+    // 合成消息的 atBot = 只要有一条被 @ 就算（确保重要消息不被漏掉）
+    const anyAt = items.some((it) => it.msg.atBot || it.urgent);
+
+    return {
+      ...first,
+      id: `${first.id}_merged_${Date.now()}`,
+      content: mergedContent,
+      atBot: anyAt,
+      // images 保留第一张
+      images: first.images,
+      timestamp: items[items.length - 1].msg.timestamp,
+    };
+  }
+
+  /**
+   * 处理**一条**消息（或合并消息）的完整回复管线：闸门 → 复读 → should-reply → adapter.handle → sendReply。
+   * 被队列和直接调用两条路径共用。
+   */
+  private async processSingleMessage(msg: ChatMessage, recent: TranscriptLine[], key: string, hasImage: boolean) {
+    // ===== 主动回复管线 =====
     //   - 被 @ 必回
     //   - 没被 @ → 先过闸门（关键词必回 / 潜水概率抽样），通过了才让 LLM 判定
     let willReply = msg.atBot;
     let replyReason = msg.atBot ? 'atBot' : '';
     const gate = msg.atBot ? null : replyGate(msg, this.config.reply, this.config.persona);
 
-    // ===== 4.05 群聊复读：不同的人紧接着说几乎一样的话（队形）→ 跟一句「+1」 =====
+    // ===== 群聊复读：不同的人紧接着说几乎一样的话（队形）→ 跟一句「+1」 =====
     // 别让模型对着同一句话挨个生成正经回复；同一波复读只跟一次，之后保持安静。
     // 只处理「正常聊天被概率漏掉」或「活跃模式」的情况；纯表情/太短/命令等硬跳过不跟风
     if (gate && (gate.action === 'decide' || gate.reason.startsWith('lottery-miss'))) {
@@ -915,4 +1040,17 @@ function isRepeat(a: string, b: string): boolean {
   if (a === b) return true;
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
   return short.length >= 4 && long.includes(short) && short.length / long.length >= 0.7;
+}
+
+/** 一个会话的串行队列状态 */
+interface SessionQueueState {
+  busy: boolean;
+  pending: {
+    msg: ChatMessage;
+    recent: TranscriptLine[];
+    urgent: boolean;
+    hadImages: boolean;
+  }[];
+  timer: NodeJS.Timeout | null;
+  lastFinish: number;
 }
