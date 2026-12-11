@@ -627,15 +627,17 @@ export class NewBotEngine {
       if (triggerRe.test(msg.content)) {
         const provider = getActiveProvider(this.config);
         const modelId = this.config.activeLLM.modelId;
+        // 判断是不是 Gemini：原生 Gemini API（protocol=gemini-generate）
+        // 或走 openai-compatible 中转站但模型名本身包含 gemini
+        // ⚠️ 不用 provider.id 别名判断，那只是本地配置名，跟实际模型无关
         const isGemini = provider?.protocol === 'gemini-generate'
-          || (modelId && /gemini/i.test(modelId))
-          || (provider?.id && /gemini/i.test(provider.id));
+          || (modelId && /gemini/i.test(modelId));
         if (isGemini) {
           const n = Math.min(10, Math.max(1, wmcfg.replies ?? 2));
           this.writerMode.set(key, n);
-          logger.info(`[writerMode] ✨ 触发！会话 ${key.slice(0, 8)}… 接下来 ${n} 条回复走大文豪风格（model=${provider?.id}/${modelId}）`);
+          logger.info(`[writerMode] ✨ 触发！会话 ${key.slice(0, 8)}… 接下来 ${n} 条回复走大文豪风格（model=${modelId}）`);
         } else {
-          logger.debug(`[writerMode] 触发词命中但当前模型不是 Gemini（${provider?.id}/${modelId}），忽略`);
+          logger.debug(`[writerMode] 触发词命中但当前模型不是 Gemini（model=${modelId}, protocol=${provider?.protocol}），忽略`);
         }
       }
       writerMode = (this.writerMode.get(key) ?? 0) > 0;
