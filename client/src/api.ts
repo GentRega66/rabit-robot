@@ -37,6 +37,18 @@ export interface ActiveEmbedder {
 
 export interface PersonaExample { user: string; bot: string }
 
+export type PersonaMode = 'structured' | 'emergent';
+
+/** 人格自成长（emergent）模式的配置 —— 极简自然语言描述，不走五维分数 */
+export interface EmergentPersona {
+  name: string;
+  identity: string;
+  relations?: string;
+  originMemories?: string;
+  nativeTraits?: string;
+  tone?: string;
+}
+
 export interface Persona {
   name: string;
   age: string;
@@ -284,6 +296,8 @@ export interface BotConfig {
   activeLLM: ActiveLLM;
   activeEmbedder?: ActiveEmbedder;
   persona: Persona;
+  personaMode?: PersonaMode;
+  emergentPersona?: EmergentPersona;
   mem0: Mem0Config;
   mood: MoodConfig;
   reply: ReplyConfig;

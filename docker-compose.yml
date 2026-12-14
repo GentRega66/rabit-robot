@@ -25,11 +25,15 @@ services:
       - ./server/bots:/app/server/bots
       # 插件目录（可选，自定义插件从宿主机挂载进来）
       - ./plugins:/app/plugins:ro
+      # SSH 同步密钥：挂载宿主机 ~/.ssh 让 git sync 能用 SSH 协议推送
+      # （如果用 HTTPS + Token 方式同步，这一行可以删掉）
+      - ~/.ssh:/root/.ssh:ro
 
     # 让容器内 fork 的子进程能拿到同样的环境变量
     environment:
       - RABBIT_DATA_DIR=/app/data
       - TZ=Asia/Shanghai
+      - HOME=/root
 
     # 等 QQ 网关连接、bot 进程 fork 出来才算健康
     healthcheck:

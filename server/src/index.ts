@@ -12,7 +12,7 @@ import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
 import { logger } from './logger.js';
 import { generateFromDescription, parseRawTextIntoDocs, extractTextFromFile } from './kb-ai.js';
-import { compilePersona } from './persona-compiler.js';
+import { compilePersona, compileEmergentPersona } from './persona-compiler.js';
 import { normalizePersona } from './persona.js';
 import { discoverModels, chat, embed } from './llm-provider.js';
 import { synthesize } from './tts.js';
@@ -358,9 +358,20 @@ app.delete('/api/bots/:id', async (req, res) => {
 
 app.post('/api/compile-persona', (req, res) => {
   try {
-    const persona = normalizePersona(req.body);
-    const prompt = compilePersona(persona);
-    res.json({ prompt, length: prompt.length });
+    // 请求体可以是 Persona（structured）或 EmergentPersona（emergent）
+    // emergent 模式会带 mode='emergent' 或 body 里没有 traits/speech 这些 Persona 字段
+    const isEmergent = req.body.mode === 'emergent'
+      || (req.body && typeof req.body.name === 'string' && !req.body.traits);
+    let prompt: string;
+    if (isEmergent) {
+      const ep = req.body;
+      if (!ep?.name) throw new Error('emergentPersona.name 不能为空');
+      prompt = compileEmergentPersona(ep);
+    } else {
+      const persona = normalizePersona(req.body);
+      prompt = compilePersona(persona);
+    }
+    res.json({ prompt, length: prompt.length, mode: isEmergent ? 'emergent' : 'structured' });
   } catch (err: any) {
     res.status(400).json({ ok: false, error: err.message });
   }

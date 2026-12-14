@@ -28,7 +28,7 @@ RUN npm run build
 FROM docker.m.daocloud.io/library/node:22-alpine AS runner
 
 # TTS 需要网络、mem0 需要 sqlite 原生 lib
-RUN apk add --no-cache ca-certificates tini python3 make g++ \
+RUN apk add --no-cache ca-certificates tini python3 make g++ git openssh-client \
     && rm -rf /var/cache/apk/*
 
 ENV NODE_ENV=production \

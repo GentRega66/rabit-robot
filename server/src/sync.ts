@@ -149,7 +149,15 @@ export class GitSyncer {
 
       // 导出
       this.exportPersona(wp);
-      log('✓ persona.json');
+      const mode = (this.getConfig().personaMode ?? 'structured');
+      log(`✓ persona.json（mode=${mode}）`);
+      if (mode === 'emergent' && this.getConfig().emergentPersona) {
+        fs.writeFileSync(path.join(wp, 'emergentPersona.json'), JSON.stringify(this.getConfig().emergentPersona, null, 2), 'utf-8');
+        fs.writeFileSync(path.join(wp, 'personaMode.json'), JSON.stringify({ mode: 'emergent' }, null, 2), 'utf-8');
+        log('✓ emergentPersona.json + personaMode.json');
+      } else {
+        fs.writeFileSync(path.join(wp, 'personaMode.json'), JSON.stringify({ mode: 'structured' }, null, 2), 'utf-8');
+      }
       this.exportKnowledge(wp);
       log('✓ knowledge/');
       this.exportGroups(wp);
@@ -269,9 +277,21 @@ export class GitSyncer {
 
       // 恢复
       const restored = result.restored!;
-      if (fs.existsSync(path.join(wp, 'persona.json'))) {
+
+      // 先读 personaMode.json（pull 里保存的），决定怎么恢复
+      const modeFile = path.join(wp, 'personaMode.json');
+      const savedMode: 'structured' | 'emergent' = fs.existsSync(modeFile)
+        ? (JSON.parse(fs.readFileSync(modeFile, 'utf-8')).mode ?? 'structured')
+        : 'structured';
+
+      if (savedMode === 'emergent' && fs.existsSync(path.join(wp, 'emergentPersona.json'))) {
+        const ep = JSON.parse(fs.readFileSync(path.join(wp, 'emergentPersona.json'), 'utf-8'));
+        this.restoreEmergentPersonaToConfig(ep);
+        log('✓ emergentPersona.json + personaMode=emergent → 已写回 config.local.yaml');
+        restored.persona = true; // 复用 persona 标志位
+      } else if (fs.existsSync(path.join(wp, 'persona.json'))) {
         this.restorePersonaToConfig(path.join(wp, 'persona.json'));
-        log('✓ persona.json → 已写回 config.local.yaml');
+        log(`✓ persona.json + personaMode=structured → 已写回 config.local.yaml`);
         restored.persona = true;
       }
 
@@ -558,6 +578,16 @@ export class GitSyncer {
     if (!fs.existsSync(cfgPath)) throw new Error('找不到 config.local.yaml，无法恢复 persona');
     const doc = yaml.parseDocument(fs.readFileSync(cfgPath, 'utf-8'));
     doc.setIn(['persona'], persona);
+    fs.writeFileSync(cfgPath, doc.toString(), 'utf-8');
+  }
+
+  /** emergent 模式恢复：写回 personaMode + emergentPersona 到 config.local.yaml */
+  private restoreEmergentPersonaToConfig(ep: unknown) {
+    const cfgPath = path.resolve(process.cwd(), 'config.local.yaml');
+    if (!fs.existsSync(cfgPath)) throw new Error('找不到 config.local.yaml，无法恢复 emergentPersona');
+    const doc = yaml.parseDocument(fs.readFileSync(cfgPath, 'utf-8'));
+    doc.setIn(['personaMode'], 'emergent');
+    doc.setIn(['emergentPersona'], ep);
     fs.writeFileSync(cfgPath, doc.toString(), 'utf-8');
   }
 

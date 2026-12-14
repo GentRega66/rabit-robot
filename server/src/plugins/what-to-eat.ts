@@ -83,8 +83,18 @@ const SOUPS = menu(`
 酸菜鱼头汤、冬瓜丸子汤、紫菜汤、酱油汤、花胶鸡、水盆羊肉、砂锅鱼头煲
 `);
 
-/** 问「吃什么」的意图；长度限制避免把长篇讨论也拦下来 */
-const ASK_RE = /(?<![不没])吃(点|些)?(什么|啥)|(推荐|来|整).{0,4}(菜|吃的)/;
+/**
+ * 问「吃什么」的意图（严格版）。
+ * 只匹配明确的短句问句，避免误伤梗图讨论、长篇推荐帖里的"吃啥"。
+ * 允许：
+ *   - 纯问句：吃什么 / 吃啥 / 吃啥呀 / 吃啥啊 / 吃点啥
+ *   - 带时间：中午吃什么 / 晚上吃啥 / 晚饭吃啥 / 今天吃点啥
+ *   - 推荐型：推荐点菜 / 推荐个菜 / 推荐吃的
+ * 不匹配（长度超限 + 非明确问句）：
+ *   - "新三国的梗是啊吃啥啊"  → 带长语境，被长度限制挡掉
+ *   - "要不咱们来吃点好的"  → 不是问句，挡掉
+ */
+const ASK_RE = /^(?:(?:今[天日])?(?:早上|早饭|早餐|中午|中饭|午餐|晚上|晚饭|晚餐)?吃(?:点|些)?(?:什么|啥|啥呀|啥啊|[啥]呀|[啥]啊|好)(?:呀|啊|吧|呢)?|推荐(?:个|下)?(?:菜|吃的|点菜|推荐菜)|点什么|吃啥好)(?:[?？!！~～]*)$/;
 
 function menu(raw: string): string[] {
   return [...new Set(raw.split('、').map((s) => s.trim()).filter(Boolean))];
@@ -107,7 +117,8 @@ const plugin: NewBotPlugin = {
   async setup() {},
   async onMessage(msg, ctx) {
     const text = msg.content.trim();
-    if (!ASK_RE.test(text) || text.length > 24) return null;
+    // 双重保险：正则严格匹配 + 短句长度限制（≤15 字）
+    if (!ASK_RE.test(text) || text.length > 15) return null;
 
     const hot = pick(HOT_DISHES, 3);
     const cold = pick(COLD_DISHES, 1);
