@@ -12,7 +12,7 @@ import { GroupDigest } from './group-digest.js';
 import { Mem0Client } from './mem0-client.js';
 import { MoodStore } from './mood.js';
 import { ProactiveChatter } from './proactive.js';
-import { compilePersona } from './persona-compiler.js';
+import { buildPersonaSystemPrompt, buildPersonaContext } from './persona-compiler.js';
 import { shouldReplyLLM, replyGate } from './should-reply.js';
 import { describeImages } from './vision.js';
 import { MediaLibrary } from './media-library.js';
@@ -147,6 +147,13 @@ export class NewBotEngine {
       },
     };
 
+    // 挂一个动态 getter：每次访问都返回当前已加载的插件列表
+    Object.defineProperty(this.ctx, 'pluginsList', {
+      get: () => this.plugins.list.map((p) => ({ id: p.id, name: p.name, description: p.description })),
+      enumerable: true,
+      configurable: true,
+    });
+
     // 3.5 DSH 工具插件（只加载 tool 型插件）
     await this.loadDshTools();
 
@@ -261,7 +268,11 @@ export class NewBotEngine {
 
   /** 主动搭话用的 System Prompt：人设 + 当前情绪 + 最近聊天 */
   private buildProactivePrompt(key: string, transcript: string): string {
-    const parts = [compilePersona(this.config.persona)];
+    const profile = this.groupStore.get(key);
+    const parts = [buildPersonaSystemPrompt(this.config, {
+      personaOverride: profile?.personaOverride ?? null,
+      emergentOverride: profile?.emergentPersonaOverride ?? null,
+    })];
     const groupBlock = this.groupStore.compilePromptSection(key);
     const maxGroup = this.config.group?.maxBlockChars ?? 1500;
     if (groupBlock) parts.push(groupBlock.length > maxGroup ? groupBlock.slice(0, maxGroup - 15) + '\n…（群块太长已截断）' : groupBlock);
@@ -568,7 +579,15 @@ export class NewBotEngine {
     //   - 没被 @ → 先过闸门（关键词必回 / 潜水概率抽样），通过了才让 LLM 判定
     let willReply = msg.atBot;
     let replyReason = msg.atBot ? 'atBot' : '';
-    const gate = msg.atBot ? null : replyGate(msg, this.config.reply, this.config.persona);
+
+    // 群级人格覆盖（structured 的 personaOverride / emergent 的 emergentPersonaOverride）
+    const profile = key ? this.groupStore.get(key) : undefined;
+    const personaCtx = buildPersonaContext(this.config, {
+      personaOverride: profile?.personaOverride ?? null,
+      emergentOverride: profile?.emergentPersonaOverride ?? null,
+    });
+
+    const gate = msg.atBot ? null : replyGate(msg, this.config.reply, personaCtx as any);
 
     // ===== 群聊复读：不同的人紧接着说几乎一样的话（队形）→ 跟一句「+1」 =====
     // 别让模型对着同一句话挨个生成正经回复；同一波复读只跟一次，之后保持安静。
@@ -585,7 +604,6 @@ export class NewBotEngine {
         });
         this.stats.incReply();
         this.proactive?.noteBotReply(key);
-        this.noteBotForMemory(key, plus);
         return;
       }
     }
@@ -602,7 +620,7 @@ export class NewBotEngine {
           provider,
           this.config.activeLLM.modelId,
           msg,
-          this.config.persona,
+          personaCtx as any,
           recent,
           this.config.activeLLM.reasoningEffort || undefined,
         );
@@ -659,7 +677,6 @@ export class NewBotEngine {
       await this.sendReply(reply);
       this.stats.incReply();
       this.proactive?.noteBotReply(key);
-      this.noteBotForMemory(key, reply.content);
       // 内心生活：反思这轮对话，决定要不要写日记 / 进化草稿 / 核心记忆（异步，不阻塞）
       this.inner?.observeExchange(key || 'dm', msg, reply.content);
 
@@ -756,15 +773,6 @@ export class NewBotEngine {
     if (!text || text.startsWith('/')) return;
     const line = (msg.groupOpenid ? `${msg.username}：` : '') + text.slice(0, 300);
     this.pushMemoryLine(key, line, msg.groupOpenid ? { agentId: key } : { userId: msg.userId });
-  }
-
-  /** 她自己说的话也入缓冲，这样"她说过什么"也能被整理出来 */
-  private noteBotForMemory(key: string, reply: string) {
-    if (!key || !this.mem0?.enabled || !this.config.mem0.autoStore) return;
-    const batch = this.memBatch.get(key);
-    if (!batch) return;
-    const text = reply.trim();
-    if (text) this.pushMemoryLine(key, `她：${text.slice(0, 300)}`, batch.scope);
   }
 
   private pushMemoryLine(key: string, line: string, scope: { userId?: string; agentId?: string }) {
@@ -879,8 +887,11 @@ export class NewBotEngine {
     const modelId = this.config.activeLLM.modelId || provider?.models[0]?.id;
     if (!provider?.apiKey || !modelId) return fallback;
 
-    const persona = this.config.persona;
-    const system = `${compilePersona(persona)}
+    const profile = r.sessionKey ? this.groupStore.get(r.sessionKey) : undefined;
+    const system = `${buildPersonaSystemPrompt(this.config, {
+      personaOverride: profile?.personaOverride ?? null,
+      emergentOverride: profile?.emergentPersonaOverride ?? null,
+    })}
 
 # 定时提醒
 现在是 ${r.time}，你要提醒「${r.userName}」一件事：${r.content}。
@@ -949,7 +960,9 @@ export class NewBotEngine {
     // 先从正文里抽出图片标记（![描述](url) / [img:url] / [sticker:id]），剩下的纯文本照常分段
     const { text, images } = extractImages(reply.content, maxImages);
     // 参考 AstrBot 的分段回复：按句末标点拆成几条，带打字延迟地连着发，更像真人
-    const segments = segmentReply(text);
+    // emergent 模式不拆段：它允许长回复，一拆就是连着刷好几条，观感很差
+    const emergent = (this.config.personaMode ?? 'structured') === 'emergent';
+    const segments = emergent ? (text ? [text] : []) : segmentReply(text);
 
     // 每段都带上 msg_id：QQ 群里不带 msg_id 会被当成主动消息，没权限会直接失败
     // msg_seq 必须逐段递增，否则 QQ 会以「消息被去重」拒掉第 2 段之后的内容

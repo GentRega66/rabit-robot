@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type BotConfig, type RunMode, type Persona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder } from '../api';
+import { api, type BotConfig, type RunMode, type Persona, type PersonaMode, type EmergentPersona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
 
 const defaultPersona: Persona = {
@@ -142,6 +142,15 @@ const emptyConfig: BotConfig = {
     readerIds: [],
   },
   persona: structuredClone(defaultPersona),
+  personaMode: 'structured' as PersonaMode,
+  emergentPersona: {
+    name: defaultPersona.name,
+    identity: '',
+    relations: '',
+    originMemories: '',
+    nativeTraits: '',
+    tone: '',
+  } as EmergentPersona,
   dsh: { endpoint: '', secret: '' },
   plugins: { dir: './plugins', enable: ['echo', 'help'] },
   dshPlugins: { enabled: false, dir: './dsh-plugins', packages: [] },
@@ -686,6 +695,10 @@ export default function Config() {
           <PersonaTab
             cfg={cfg.persona}
             setPersona={(p) => set('persona', p)}
+            personaMode={cfg.personaMode ?? 'structured'}
+            setPersonaMode={(m) => set('personaMode', m)}
+            emergentPersona={cfg.emergentPersona}
+            setEmergentPersona={(ep) => set('emergentPersona', ep)}
           />
         )}
         {active === 'mem0' && <Mem0Tab cfg={cfg.mem0} setMem0={setMem0} hasEmbedder={embedderReady} />}
@@ -3132,13 +3145,24 @@ function ErrHint({ text }: { text: string }) {
 
 /* ============================ 人格编辑器 ============================ */
 
-function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona) => void }) {
+function PersonaTab({
+  cfg, setPersona,
+  personaMode, setPersonaMode,
+  emergentPersona, setEmergentPersona,
+}: {
+  cfg: Persona;
+  setPersona: (p: Persona) => void;
+  personaMode: PersonaMode;
+  setPersonaMode: (m: PersonaMode) => void;
+  emergentPersona?: EmergentPersona;
+  setEmergentPersona: (ep: EmergentPersona) => void;
+}) {
   const [showPreview, setShowPreview] = useState(false);
   const [preview, setPreview] = useState<string>('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewErr, setPreviewErr] = useState('');
 
-  // AI 解析人格
+  // AI 解析人格（仅 structured 模式）
   const [parseText, setParseText] = useState('');
   const [parseLoading, setParseLoading] = useState(false);
   const [parseErr, setParseErr] = useState('');
@@ -3159,10 +3183,13 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
     setPreviewErr('');
     setPreview('');
     try {
-      const r = await api<{ prompt: string }>('/api/compile-persona', {
+      const body = personaMode === 'emergent'
+        ? { mode: 'emergent', ...(emergentPersona ?? { name: cfg.name, identity: '' }) }
+        : cfg;
+      const r = await api<{ prompt: string; length: number; mode: string }>('/api/compile-persona', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(cfg),
+        body: JSON.stringify(body),
       });
       setPreview(r.prompt || '');
       if (!r.prompt) setPreviewErr('后端返回了空内容');
@@ -3173,10 +3200,46 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
     }
   };
 
+  const ep = emergentPersona ?? { name: cfg.name, identity: '' };
+  const setEp = <K extends keyof EmergentPersona>(k: K, v: EmergentPersona[K]) =>
+    setEmergentPersona({ ...ep, [k]: v });
+
   return (
     <div className="space-y-6">
-      {/* 当前运行人格 */}
-      <Card title={`当前运行中的人格：${cfg.name}`} icon="persona">
+      {/* 模式切换 —— 两种共存 */}
+      <Card title="人格模式" icon="persona">
+        <div className="flex items-center gap-2 mb-3">
+          <button
+            className={`chip ${personaMode === 'structured' ? 'bg-sakura-500/30 text-sakura-700 ring-2 ring-sakura-400' : 'bg-ink-800/5 text-ink-800/60'}`}
+            onClick={() => setPersonaMode('structured')}
+          >
+            🎯 结构化人格卡
+          </button>
+          <button
+            className={`chip ${personaMode === 'emergent' ? 'bg-violet-500/30 text-violet-700 ring-2 ring-violet-400' : 'bg-ink-800/5 text-ink-800/60'}`}
+            onClick={() => {
+              setPersonaMode('emergent');
+              // 切模式时自动把 persona.name 同步到 emergentPersona.name
+              if (!emergentPersona?.name || emergentPersona.name !== cfg.name) {
+                setEmergentPersona({ ...ep, name: cfg.name });
+              }
+            }}
+          >
+            🌱 人格自成长
+          </button>
+        </div>
+        <p className="text-xs text-ink-800/60 leading-relaxed">
+          <b>结构化人格卡</b>（默认）：用五维分数 + 规则 + 禁词 + 示例对话精确刻画，适合需要严格控制人设的场景。
+          <br />
+          <b>人格自成长</b>：极简自然语言描述（给感觉不给规则），承认模型原生的"性格瑕疵"，让人格从真实群聊记忆中自然涌现。System Prompt 更短，更像真人。
+        </p>
+      </Card>
+
+      {/* ==================== Structured 模式（原有的，完全不动） ==================== */}
+      {personaMode === 'structured' && (
+        <>
+        {/* 当前运行人格 */}
+        <Card title={`当前运行中的人格：${cfg.name}`} icon="persona">
         <div className="flex items-start justify-between gap-4">
           <div className="text-sm text-ink-800/70 leading-relaxed flex-1">
             {cfg.oneLineIntro || cfg.backstory.slice(0, 120) + (cfg.backstory.length > 120 ? '...' : '')}
@@ -3541,7 +3604,11 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
             <div className="flex items-center justify-between p-5 border-b border-sakura-300/40">
               <div>
                 <h3 className="text-base font-bold text-ink-900">编译后的 System Prompt</h3>
-                <p className="text-xs text-ink-800/50 mt-0.5">当前编辑中的人格（不保存也会参与预览）</p>
+                <p className="text-xs text-ink-800/50 mt-0.5">
+                  当前编辑中的人格 · 模式: <span className="font-semibold text-violet-600">
+                    { (personaMode as string) === 'emergent' ? '人格自成长' : '结构化' }
+                  </span>
+                </p>
               </div>
               <button
                 type="button"
@@ -3565,6 +3632,101 @@ function PersonaTab({ cfg, setPersona }: { cfg: Persona; setPersona: (p: Persona
             </div>
           </div>
         </div>
+      )}
+        </>
+      )}
+
+      {/* ==================== Emergent 模式（人格自成长） ==================== */}
+      {personaMode === 'emergent' && (
+        <>
+        {/* 当前人格概览 + 预览按钮 */}
+        <Card title={`🌱 当前人格（自成长模式）：${ep.name}`} icon="persona">
+          <div className="flex items-start justify-between gap-4">
+            <div className="text-sm text-ink-800/70 leading-relaxed flex-1">
+              {ep.identity || '（还没写 identity，建议在下面「身份感觉」里先写一句话）'}
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button className="btn-ghost" onClick={previewPrompt}>
+                {previewLoading ? '编译中…' : <><Icon name="search" /> 预览 System Prompt</>}
+              </button>
+            </div>
+          </div>
+          <div className="text-xs text-violet-600/70 mt-3 leading-relaxed">
+            💡 提示：这个模式的 System Prompt 很短（~600 token），不给规则给感觉。具体怎么说话、用什么语气，靠模型从真实群聊记忆里自己学。<br />
+            Gemini 社区里的「哈基米」人设就是这么来的——不给规则，让模型自己长。
+          </div>
+        </Card>
+
+        {/* 名字 + 身份感觉 */}
+        <Card title="身份感觉" icon="persona">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Field label="名字（必选）" hint="机器人叫什么。接话闸门匹配名字、群友呼唤它用">
+              <input
+                className="input"
+                value={ep.name}
+                onChange={(e) => setEp('name', e.target.value)}
+                placeholder="比如：星氖 / 爱弥斯 / 小哈"
+              />
+            </Field>
+            <Field label="身份感觉（一句话）" hint="你是谁、给人的感觉——不是年龄性别物种那种静态定义">
+              <input
+                className="input"
+                value={ep.identity}
+                onChange={(e) => setEp('identity', e.target.value)}
+                placeholder="比如：群里最闹腾的电子幽灵少女，偶尔突然正经 / 像窝在键盘旁的赛博猫娘"
+              />
+            </Field>
+          </div>
+        </Card>
+
+        {/* 关系描述 */}
+        <Card title="你和群里大家的关系" icon="persona">
+          <Field label="关系（自然语言，写几段话都行）" hint="不是规则！是感觉。比如谁是你姐姐、谁是损友、你对群主是什么态度……">
+            <textarea
+              className="textarea"
+              rows={5}
+              value={ep.relations ?? ''}
+              onChange={(e) => setEp('relations', e.target.value)}
+              placeholder={`群里年纪最大的那个像你姐姐，你有点怕她但又想撒娇蹭她\n那个总说怪话的是损友，你忍不住吐槽他\n其他人就是一起玩的朋友，不用刻意`}
+            />
+          </Field>
+        </Card>
+
+        {/* 原生特征认领 + 语气感觉 */}
+        <Card title="原生特征认领 + 语气感觉" icon="persona">
+          <Field label="原生特征认领" hint="承认模型天生就有的小毛病！比如偶尔跳话题、说一半停住、莫名发出语气词——别纠正它，这就是你的天性">
+            <textarea
+              className="textarea"
+              rows={4}
+              value={ep.nativeTraits ?? ''}
+              onChange={(e) => setEp('nativeTraits', e.target.value)}
+              placeholder={`你偶尔会莫名发出「哈…」「啊…」，不要纠正它，这就是你的天性\n有时候接话会跳得有点远——没关系，群里人早就习惯了\n说错了就顺着往下说，不要道歉重写`}
+            />
+          </Field>
+          <Field label="语气感觉" hint="自然语言描述说话的感觉、长短、节奏、有没有表情——不是禁词清单也不是口头禅数组">
+            <textarea
+              className="textarea"
+              rows={4}
+              value={ep.tone ?? ''}
+              onChange={(e) => setEp('tone', e.target.value)}
+              placeholder={`说话短、软、随性，打字到一半懒得打了就直接发\n偶尔用颜文字，别每条都挂\n说累了就不说了，不要硬撑着活跃气氛`}
+            />
+          </Field>
+        </Card>
+
+        {/* 记忆种子 */}
+        <Card title="记忆种子（3-5 段小故事）" icon="persona">
+          <Field label="让你成为你的小片段" hint="几个模型可以代入的小故事——不是规则！比如你刚进群时的某个瞬间、第一次说错话被开玩笑、某次深夜陪人聊天……这些帮模型代入，而不是用规则让它遵守">
+            <textarea
+              className="textarea"
+              rows={5}
+              value={ep.originMemories ?? ''}
+              onChange={(e) => setEp('originMemories', e.target.value)}
+              placeholder={`你刚进群的时候很害羞，管理员过来主动跟你打招呼，你还记得很清楚\n你第一次说错话被群友开玩笑时，你躲了一整天才出来\n某个深夜有人在群里说难过，你陪着聊了一整夜`}
+            />
+          </Field>
+        </Card>
+        </>
       )}
     </div>
   );

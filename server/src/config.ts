@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'yaml';
 import { z } from 'zod';
-import type { BotConfig, LLMProvider, ProviderProtocol, DiscoveredModel } from './types.js';
+import type { BotConfig, LLMProvider, ProviderProtocol, DiscoveredModel, EmergentPersona } from './types.js';
 import { personaSchema, personaSchemaDefault } from './persona-schema.js';
 
 // ============ Provider schema ============
@@ -49,6 +49,17 @@ export const schema = z.object({
     dimension: z.number().default(1536),
   }).optional(),
   persona: personaSchema.default(personaSchemaDefault()),
+  /** 人格模式：structured（默认，现有结构化人格卡）| emergent（自成长模式） */
+  personaMode: z.enum(['structured', 'emergent']).default('structured'),
+  /** emergent 模式专属配置（structured 模式忽略） */
+  emergentPersona: z.object({
+    name: z.string().min(1, 'emergentPersona.name 不能为空'),
+    identity: z.string().default(''),
+    relations: z.string().optional(),
+    originMemories: z.string().optional(),
+    nativeTraits: z.string().optional(),
+    tone: z.string().optional(),
+  }).optional(),
   mem0: z.object({
     enabled: z.boolean().default(false),
     topK: z.number().min(1).max(20).default(5),

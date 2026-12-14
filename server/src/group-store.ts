@@ -94,6 +94,7 @@ export class GroupStore {
         topics: partial?.topics ?? [],
         nicknames: partial?.nicknames ?? {},
         personaOverride: partial?.personaOverride ?? null,
+        emergentPersonaOverride: partial?.emergentPersonaOverride ?? null,
         lastActiveAt: Date.now(),
       };
       this.store[guildId] = p;

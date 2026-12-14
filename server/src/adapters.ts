@@ -3,8 +3,7 @@ import { sessionKeyOf } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat, chatWithTools } from './llm-provider.js';
 import { logger } from './logger.js';
-import { compilePersona } from './persona-compiler.js';
-import { normalizePersona } from './persona.js';
+import { buildPersonaSystemPrompt } from './persona-compiler.js';
 import { GroupStore } from './group-store.js';
 import { Mem0Client } from './mem0-client.js';
 import type { MoodStore } from './mood.js';
@@ -129,8 +128,11 @@ export class LocalLLMAdapter implements ChatAdapter {
     const session = this.history.get(key) ?? [];
 
     // ===== 1. 人格 =====
-    const persona = profile?.personaOverride ?? normalizePersona(this.config.persona as any);
-    let systemPrompt = compilePersona(persona, { media: this.config.media.enabled });
+    let systemPrompt = buildPersonaSystemPrompt(this.config, {
+      media: this.config.media.enabled,
+      personaOverride: profile?.personaOverride ?? null,
+      emergentOverride: profile?.emergentPersonaOverride ?? null,
+    });
 
     // ===== 2. 群配置（印象 / 黑话 / 称呼规则）——总长度截断由 group.maxBlockChars 控制 =====
     const groupBlock = key ? this.groupStore?.compilePromptSection(key) ?? '' : '';
@@ -311,9 +313,13 @@ ${lines}`;
       }
 
       // writerMode 时放大 max_tokens，避免物理长度上限把华丽辞藻截断
+      // emergent 模式不卡"40字以内"，给模型更高的物理上限让它自然说话
+      const isEmergent = (this.config.personaMode ?? 'structured') === 'emergent';
       const baseMaxTokens = writerMode
         ? (effort ? 1500 : 1000)
-        : (effort ? 400 : 120);
+        : isEmergent
+          ? (effort ? 600 : 400)     // emergent：约 200-300 中文字，够长段
+          : (effort ? 400 : 120);    // structured：约 60-100 中文字
 
       const callLLM = (target: { provider: LLMProvider; modelId: string }, msgs: any[]) =>
         tools.length
@@ -365,7 +371,7 @@ ${lines}`;
         }
       }
       if (!succeeded) throw lastErr ?? new Error('所有 LLM provider 均失败');
-      const answer = sanitizeReply(raw);
+      const answer = sanitizeReply(raw, isEmergent ? { maxChars: 200, maxSentences: 6 } : undefined);
 
       if (!answer) return null;
       session.push({
@@ -379,13 +385,11 @@ ${lines}`;
       logger.info(`[adapter:local] ← ${msg.username}: ${answer.slice(0, 60)}${answer.length > 60 ? '…' : ''}`);
 
       // ===== 5. 异步存 Mem0 =====
+      // 只存用户的消息：机器人自己说的话若被抽成事实（"它说过/它是X"），
+      // 会在后续每轮被召回，形成自我强化的死循环，越说越像。
       if (this.mem0?.enabled && this.config.mem0.autoStore) {
-        const bot = answer;
         void this.mem0.storeMessages(
-          [
-            { role: 'user', content: userContent },
-            { role: 'assistant', content: bot },
-          ],
+          [{ role: 'user', content: userContent }],
           { userId: msg.userId, agentId: isGroupChat ? key : undefined },
         );
       }
@@ -400,8 +404,8 @@ ${lines}`;
   }
 }
 
-/** 去掉模型残留的 Markdown 结构和自曝 AI 身份的话，并硬性压短，避免一长串 */
-export function sanitizeReply(text: string): string {
+/** 去掉模型残留的 Markdown 结构和自曝 AI 身份的话；默认压短到两句/80 字，emergent 模式放宽到 200 字 */
+export function sanitizeReply(text: string, opts?: { maxChars?: number; maxSentences?: number }): string {
   let t = text
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/^#{1,6}\s*/gm, '')
@@ -412,11 +416,14 @@ export function sanitizeReply(text: string): string {
     .replace(/\n{2,}/g, '\n')
     .trim();
 
-  // 最多两句；超过 80 字按标点截断
+  const maxSentences = opts?.maxSentences ?? 2;
+  const maxChars = opts?.maxChars ?? 80;
+
+  // 最多 N 句；超过上限按标点截断
   const sentences = t.match(/.*?[。！？!?~…]+|.+$/gs) ?? [t];
-  if (sentences.length > 2) t = sentences.slice(0, 2).join('').trim();
-  if (t.length > 80) {
-    const cut = t.slice(0, 80);
+  if (sentences.length > maxSentences) t = sentences.slice(0, maxSentences).join('').trim();
+  if (t.length > maxChars) {
+    const cut = t.slice(0, maxChars);
     const idx = Math.max(...['。', '！', '？', '~', '…', '!', '?'].map((c) => cut.lastIndexOf(c)));
     t = (idx >= 20 ? cut.slice(0, idx + 1) : cut).trim();
   }

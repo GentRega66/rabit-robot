@@ -135,6 +135,8 @@ export interface BotContext {
   };
   /** 直接调用当前激活的大模型（插件生成内容用，不走人格对话） */
   complete?(prompt: string, opts?: { system?: string; temperature?: number; maxTokens?: number }): Promise<string>;
+  /** 当前已加载的插件列表（供 help 菜单等使用） */
+  pluginsList?: ReadonlyArray<{ id: string; name: string; description?: string }>;
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'debug';
@@ -179,6 +181,32 @@ export interface Persona {
   relationship: { groupRole: string; attitudeToUsers: string; greetings: string[]; farewells: string[] };
   backstory: string;
   examples: PersonaExample[];
+}
+
+// ================== Emergent Persona（人格自成长模式） ==================
+/** 人格模式：structured = 现有结构化人格卡（默认，向后兼容）；emergent = 自成长模式 */
+export type PersonaMode = 'structured' | 'emergent';
+
+/**
+ * 人格自成长（emergent）模式的配置。
+ * 不走五维分数/规则/口头禅那一套，而是用自然语言给模型一个"感觉"：
+ * - 它是谁、在群里跟大家是什么关系、有哪些记忆种子、语气感觉
+ * - 模型自己从 Mem0 里学到的群聊历史中涌现具体的说话方式
+ * - system prompt 极简（~600 token），人格的具体表现靠真实对话自然生长
+ */
+export interface EmergentPersona {
+  /** 机器人叫什么（必选，接话闸门匹配名字用） */
+  name: string;
+  /** 身份感觉：一句话描述它是谁、给人的感觉 */
+  identity: string;
+  /** 关系描述：在群里跟不同人的关系/感觉（自然语言，多条段落） */
+  relations?: string;
+  /** 记忆种子：3-5 段小故事让模型"代入"（可选） */
+  originMemories?: string;
+  /** 原生特征认领：承认模型天生就有的"毛病"（如偶尔哈气/跳话题） */
+  nativeTraits?: string;
+  /** 语气感觉：自然语言描述说话的感觉、长短、节奏、有没有表情等 */
+  tone?: string;
 }
 
 // ================== 群聊管理 ==================
@@ -236,6 +264,8 @@ export interface GroupProfile {
   /** 距上次自动整理累计了多少条消息 */
   digestPending?: number;
   personaOverride?: Persona | null;
+  /** emergent 模式下，该群的专属 emergentPersona 覆盖（覆盖全局 emergentPersona） */
+  emergentPersonaOverride?: EmergentPersona | null;
   lastActiveAt: number;
   paused?: boolean;
 }
@@ -523,6 +553,10 @@ export interface BotConfig {
   /** 当前干活的 embedder（没配就 fallback 到 activeLLM 同 provider） */
   activeEmbedder?: ActiveEmbedder;
   persona: Persona;
+  /** 人格模式：structured（默认，现有结构化人格卡）| emergent（自成长模式） */
+  personaMode?: PersonaMode;
+  /** emergent 模式专属配置（structured 模式会忽略这个字段） */
+  emergentPersona?: EmergentPersona;
   mem0: Mem0Config;
   mood: MoodConfig;
   /** 接话闸门：决定哪些群消息值得进入 LLM 判定 */
