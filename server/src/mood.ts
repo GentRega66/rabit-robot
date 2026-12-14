@@ -41,13 +41,13 @@ function deepDefaults<T extends object>(target: Partial<T> | undefined, base: T)
 function resolveCfg(cfg: MoodConfig | undefined) {
   const d = deepDefaults(cfg?.deltas, {
     joyPos: 6, joyNeg: -6, joyNeu: 1,
-    stressPos: -6, stressNeg: 10,
-    fatigueNeg: 8, fatigueActivity: 2, fatiguePosRelax: -3,
+    stressPos: -6, stressNeg: 6,              // 原 10 → 6（NEG 压减幅）
+    fatigueNeg: 4, fatigueActivity: 1, fatiguePosRelax: -4, // 与 config.ts 对齐
     affinityDelta: 5,
   });
-  const b = deepDefaults(cfg?.baseline, { joy: 55, stress: 15, fatigue: 15, affinity: 50 });
+  const b = deepDefaults(cfg?.baseline, { joy: 55, stress: 15, fatigue: 5, affinity: 50 });
   const t = deepDefaults(cfg?.thresholds, {
-    fatigueSleepy: 70,
+    fatigueSleepy: 85,
     stressAngry: 75,
     stressAffinityAngry: 55,
     affinityAngryFloor: 28,
@@ -55,7 +55,7 @@ function resolveCfg(cfg: MoodConfig | undefined) {
     joyCheerful: 60,
     affinityCheerful: 72,
   });
-  const halfLife = cfg?.halfLifeHours ?? 4;
+  const halfLife = cfg?.halfLifeHours ?? 2;
   const nightHours = cfg?.nightHours?.length ? cfg.nightHours : [[0, 6]];
   return { deltas: d, baseline: b, thresholds: t, halfLife, nightHours };
 }
@@ -111,7 +111,7 @@ export class MoodStore {
   apply(key: string, userId: string, sentiment: Sentiment) {
     const s = this.get(key);
     const { deltas, baseline, nightHours } = resolveCfg(this.config.mood);
-    const nightMul = isNight(nightHours) ? 1.5 : 1;
+    const nightMul = isNight(nightHours) ? 1.2 : 1; // 原 1.5 → 1.2（夜间加倍太狠）
 
     // 心情：POS 涨 / NEG 跌 / NEU 微涨（避免长期平在一处）
     if (sentiment > 0) s.joy = clamp(s.joy + deltas.joyPos);
@@ -119,17 +119,21 @@ export class MoodStore {
     else s.joy = clamp(s.joy + deltas.joyNeu);
 
     // 压力：NEG 涨，POS 卸压，NEU 不动
-    if (sentiment < 0) s.stress = clamp(s.stress + deltas.stressNeg);
+    if (sentiment < 0) s.stress = clamp(s.stress + deltas.stressNeg * nightMul);
     else if (sentiment > 0) s.stress = clamp(s.stress + deltas.stressPos);
 
-    // 疲惫：NEG 消息 + 活跃累计涨，POS 消息反而让疲惫微降
-    // 夜间对 NEG 和活跃的疲惫增长加倍（更符合"深夜越熬越累"）
+    // 疲惫：NEG 消息涨、POS 消息让疲惫微降（人在放松时不会越聊越累）
+    // 活跃累计只在 NEG/NEU 加，POS 消息（大家聊开心了）不会额外"活跃累"
+    // 夜间 NEG 累加倍（更符合"深夜烦心越熬越累"），活跃不累加
     if (sentiment < 0) {
       s.fatigue = clamp(s.fatigue + deltas.fatigueNeg * nightMul);
+      s.fatigue = clamp(s.fatigue + deltas.fatigueActivity * nightMul);
     } else if (sentiment > 0) {
       s.fatigue = clamp(s.fatigue + deltas.fatiguePosRelax);
+    } else {
+      // NEU：只有活跃不累加，情绪本身不动
+      s.fatigue = clamp(s.fatigue + deltas.fatigueActivity);
     }
-    s.fatigue = clamp(s.fatigue + deltas.fatigueActivity * nightMul);
 
     // 对当前说话人的好感：正面涨 / 负面跌
     s.affinity[userId] = clamp(
