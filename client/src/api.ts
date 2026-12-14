@@ -282,6 +282,34 @@ export interface CoreMemory {
   source?: 'chat' | 'subconscious' | 'manual';
 }
 
+export interface MoodState {
+  joy: number;
+  stress: number;
+  fatigue: number;
+  affinity: Record<string, number>;
+  updatedAt: number;
+}
+
+export interface AffinityEntry {
+  uid: string;
+  nickname: string;
+  value: number;
+}
+
+export interface MoodSession {
+  key: string;
+  sessionName: string;
+  sessionType: 'dm' | 'group';
+  state: MoodState;
+  mode: { kind: '日常' | '低落' | '生气' | '撒娇' | '困倦'; hint: string };
+  affinity?: AffinityEntry[];
+}
+
+export interface MoodReport {
+  enabled: boolean;
+  sessions: MoodSession[];
+}
+
 export interface KnowledgeConfig {
   enabled: boolean;
   topK: number;

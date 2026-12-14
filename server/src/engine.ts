@@ -8,6 +8,7 @@ import { chat } from './llm-provider.js';
 import { ReminderService } from './reminders.js';
 import type { Reminder } from './reminders.js';
 import { GroupStore } from './group-store.js';
+import { tryAcquire } from './group-dedup.js';
 import { GroupDigest } from './group-digest.js';
 import { Mem0Client } from './mem0-client.js';
 import { MoodStore } from './mood.js';
@@ -451,8 +452,14 @@ export class NewBotEngine {
     this.noteUserForMemory(key, msg);
 
     // ===== 3. 插件优先（插件拦截了就不再走默认管线） =====
-    const hit = await this.plugins.dispatch(msg, this.ctx);
-    if (hit) return;
+    // 跨 engine 去重：同一个群的插件响应（help/what-to-eat/hell-joke 等）
+    // 两个机器人都在监听同一群消息时，5 秒内只让一个触发
+    if (!tryAcquire(key, 'plugin')) {
+      logger.debug(`[engine] 插件去重跳过（群内另一个机器人刚处理过）`);
+    } else {
+      const hit = await this.plugins.dispatch(msg, this.ctx);
+      if (hit) return;
+    }
 
     // ===== 4. 消息节奏控制 =====
     // 每个会话一个串行队列：模型慢消息多时自动合并，避免刷屏。
@@ -592,8 +599,14 @@ export class NewBotEngine {
     // ===== 群聊复读：不同的人紧接着说几乎一样的话（队形）→ 跟一句「+1」 =====
     // 别让模型对着同一句话挨个生成正经回复；同一波复读只跟一次，之后保持安静。
     // 只处理「正常聊天被概率漏掉」或「活跃模式」的情况；纯表情/太短/命令等硬跳过不跟风
+    // 注意：plusOneReply 内部还有 per-engine 的 chorus 去重，这里再加跨 engine 去重
     if (gate && (gate.action === 'decide' || gate.reason.startsWith('lottery-miss'))) {
-      const plus = hasImage ? null : this.plusOneReply(key, msg, recent);
+      let plus: string | null = null;
+      if (!tryAcquire(key, 'repeat')) {
+        logger.debug(`[engine] 复读去重跳过（群内另一个机器人刚复读过）`);
+      } else {
+        plus = hasImage ? null : this.plusOneReply(key, msg, recent);
+      }
       if (plus) {
         logger.info(`[engine] 复读 +1 ← ${msg.username}: "${msg.content.slice(0, 40)}"`);
         await this.sendReply({
@@ -662,6 +675,15 @@ export class NewBotEngine {
     }
 
     logger.info(`[engine] 接话 (${replyReason}${writerMode ? ' · 文豪' : ''}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
+
+    // 跨 engine 去重：同一个群的正常 LLM 回复，5 秒内只让一个机器人触发
+    // 但如果消息里明确 @ 了本机器人（atBot=true），保留——两个机器人被同时 @ 时各自回复
+    const isAtBot = msg.atBot || replyReason === 'atBot';
+    if (!isAtBot && !tryAcquire(key, 'reply')) {
+      logger.info(`[engine] 正常回复去重跳过（群内另一个机器人刚回复过同一条消息）`);
+      return;
+    }
+
     const reply = await this.adapter.handle(
       msg,
       this.buildMsgContext(msg, key),
@@ -959,10 +981,10 @@ export class NewBotEngine {
       : 0;
     // 先从正文里抽出图片标记（![描述](url) / [img:url] / [sticker:id]），剩下的纯文本照常分段
     const { text, images } = extractImages(reply.content, maxImages);
-    // 参考 AstrBot 的分段回复：按句末标点拆成几条，带打字延迟地连着发，更像真人
-    // emergent 模式不拆段：它允许长回复，一拆就是连着刷好几条，观感很差
-    const emergent = (this.config.personaMode ?? 'structured') === 'emergent';
-    const segments = emergent ? (text ? [text] : []) : segmentReply(text);
+    // 不拆段：不管 structured 还是 emergent，一条回复就是一条消息
+    // 早期 AstrBot 风格的分段回复（短文本按标点拆成多条连发）会让短回复看起来像重复，
+    // 反而给用户造成"机器人在复读"的观感，统一单段发送
+    const segments = text ? [text] : [];
 
     // 每段都带上 msg_id：QQ 群里不带 msg_id 会被当成主动消息，没权限会直接失败
     // msg_seq 必须逐段递增，否则 QQ 会以「消息被去重」拒掉第 2 段之后的内容

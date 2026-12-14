@@ -74,6 +74,34 @@ export const schema = z.object({
   }).default({ enabled: false, topK: 5, autoStore: true, scope: 'all' }),
   mood: z.object({
     enabled: z.boolean().default(true),
+    deltas: z.object({
+      joyPos: z.number().default(6),
+      joyNeg: z.number().default(-6),
+      joyNeu: z.number().default(1),
+      stressPos: z.number().default(-6),
+      stressNeg: z.number().default(10),
+      fatigueNeg: z.number().default(4),          // NEG 消息涨疲惫（砍半）
+      fatigueActivity: z.number().default(1),     // 活跃累计（砍半）
+      fatiguePosRelax: z.number().default(-4),    // POS 消息让疲惫微降（略微加大）
+      affinityDelta: z.number().default(5),
+    }).default({}),
+    halfLifeHours: z.number().default(2),         // 衰减加快（原 4h → 2h）
+    baseline: z.object({
+      joy: z.number().default(55),
+      stress: z.number().default(15),
+      fatigue: z.number().default(5),              // 基线压低（原 15 → 5，默认不累）
+      affinity: z.number().default(50),
+    }).default({}),
+    nightHours: z.array(z.tuple([z.number(), z.number()])).default([[0, 6]]),
+    thresholds: z.object({
+      fatigueSleepy: z.number().default(85),       // 困倦门槛拉高（原 70 → 85）
+      stressAngry: z.number().default(75),
+      stressAffinityAngry: z.number().default(55),
+      affinityAngryFloor: z.number().default(28),
+      joyLow: z.number().default(35),
+      joyCheerful: z.number().default(60),
+      affinityCheerful: z.number().default(72),
+    }).default({}),
   }).default({ enabled: true }),
   reply: z.object({
     mode: z.enum(['diving', 'active']).default('diving'),

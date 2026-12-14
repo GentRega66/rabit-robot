@@ -712,7 +712,66 @@ app.post('/api/groups/:guildId/pending-aliases/ignore', (req, res) => {
   res.json({ ok: true, data: p });
 });
 
-// ---------- 内心生活：日记 / 自我进化 / 核心记忆 ----------
+// ---------- 内心生活：日记 / 自我进化 / 核心记忆 / 情绪状态 ----------
+app.get('/api/inner/mood', (_req, res) => {
+  if (!engine.mood.enabled) {
+    return res.json({ enabled: false, sessions: [] });
+  }
+  const sessions = engine.mood.list().map((s) => {
+    const profile = engine.groupStore.get(s.key);
+    const nicknames = profile?.nicknames ?? {};
+    const affinity = Object.entries(s.state.affinity).map(([uid, value]) => ({
+      uid,
+      nickname: nicknames[uid] ?? uid.slice(-8),
+      value,
+    }));
+    const isDm = s.key.startsWith('dm:');
+    const sessionName = profile?.name
+      ?? (isDm ? `私聊 ${s.key.replace('dm:', '').slice(0, 8)}`
+               : `群聊 ${s.key.replace('group:', '').slice(0, 8)}`);
+    return {
+      ...s,
+      sessionName,
+      sessionType: isDm ? 'dm' : 'group',
+      affinity,
+    };
+  });
+  res.json({ enabled: true, sessions });
+});
+
+app.post('/api/inner/mood', (req, res) => {
+  // body: { key, joy?, stress?, fatigue?, affinity?: { uid: number } }
+  const { key, ...patch } = req.body ?? {};
+  if (!key || typeof key !== 'string') {
+    return res.status(400).json({ error: '缺少 key' });
+  }
+  if (!engine.mood.enabled) {
+    return res.status(400).json({ error: '情绪状态机未启用' });
+  }
+  const profile = engine.groupStore.get(key);
+  const nicknames = profile?.nicknames ?? {};
+  const state = engine.mood.set(key, patch);
+  const affinity = Object.entries(state.affinity).map(([uid, value]) => ({
+    uid, nickname: nicknames[uid] ?? uid.slice(-8), value,
+  }));
+  const isDm = key.startsWith('dm:');
+  const sessionName = profile?.name
+    ?? (isDm ? `私聊 ${key.replace('dm:', '').slice(0, 8)}`
+             : `群聊 ${key.replace('group:', '').slice(0, 8)}`);
+  res.json({
+    key, sessionName, sessionType: isDm ? 'dm' : 'group',
+    state, mode: engine.mood.mode(key), affinity,
+  });
+});
+
+app.post('/api/inner/mood/reset', (req, res) => {
+  const { key } = req.body ?? {};
+  if (!key) return res.status(400).json({ error: '缺少 key' });
+  if (!engine.mood.enabled) return res.status(400).json({ error: '情绪状态机未启用' });
+  const state = engine.mood.reset(key);
+  res.json({ ok: true, key, state });
+});
+
 app.get('/api/inner/diary', (req, res) => {
   res.json(engine.diary.list(Number(req.query.limit) || 10000));
 });
