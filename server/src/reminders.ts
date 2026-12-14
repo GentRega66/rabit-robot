@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
+import { tryAcquire } from './group-dedup.js';
 import { logger } from './logger.js';
 import type { ToolSpec } from './llm-provider.js';
 
@@ -287,6 +288,15 @@ export class ReminderService {
       return;
     }
     if (!this.deps) return;
+
+    // 跨 engine 去重：同一个提醒同一时刻只让一个机器人发
+    // reminder 不是 onMessage 链路，不能靠 engine 里的 plugin/repeat/reply 去重
+    // 用 reminder 自己的 id + 时间桶做 key，窗口 15 秒够两个 tick 错开
+    if (!tryAcquire(`reminder:${r.id}`, r.time, 15_000)) {
+      logger.info(`[reminders] 去重跳过（另一个机器人刚发过）「${r.content}」`);
+      this.advance(r, new Date(now));
+      return;
+    }
 
     let text = '';
     try {

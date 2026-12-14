@@ -9,6 +9,7 @@ import type { BotConfig, ChatMessage } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat } from './llm-provider.js';
 import { sanitizeReply } from './adapters.js';
+import { tryAcquire } from './group-dedup.js';
 import { logger } from './logger.js';
 
 /** 只对最近 8 小时内有人说过话的会话主动搭话 */
@@ -132,6 +133,12 @@ export class ProactiveChatter {
       });
       const content = sanitizeReply(raw);
       if (!content) return;
+
+      // 跨 engine 去重：同一个群同一次主动搭话窗口只让一个机器人发
+      if (!tryAcquire(t.key, 'proactive', 30_000)) {
+        logger.info(`[proactive] 去重跳过（另一个机器人刚搭过话）${t.key.slice(0, 10)}…`);
+        return;
+      }
 
       const ok = await this.deps.send(t.target, content);
       if (!ok) {
