@@ -4,51 +4,48 @@
  * 同一个 QQ 群里跑着多个机器人（主进程 + 子进程），它们各自独立监听同一群消息，
  * 复读（+1）、help 菜单、what-to-eat 等动作会被重复触发两次。
  *
- * 本模块用一个共享 JSON 文件做跨进程锁。
+ * 本模块用**原子锁文件**做跨进程互斥：
+ *   每个 dedup key 对应一个 .lock 文件。
+ *   fs.openSync(path, 'wx') 是 OS 级别原子操作（O_CREAT | O_EXCL），
+ *   两个进程同时创建同一个文件，只有一个能成功——这个就是锁的持有者。
  *
- * ⚠️ 关键设计：文件路径必须是两个进程**共同可访问**的！
- *   子进程的 RABBIT_DATA_DIR 是独立的 bots/bot/data，
- *   不能用 DATA_DIR，要用项目根下固定的 dedup 目录。
- *   Docker 环境下：/app/data/group-dedup.json（宿主机 volume 挂载的共享目录）
- *   本地开发时：./data/group-dedup.json
+ * ⚠️ 为什么不用单个 JSON 文件？
+ *   单文件 read-check-write 是 TOCTOU 竞态，两个进程几毫秒内同时读空、同时写、
+ *   都以为自己抢到了——这就是之前 dedup 一直不生效的真正原因！
  *
- *   key = `${groupKey}:${action}`
- *   value = timestamp（毫秒）
- *
- *   tryAcquire(key, windowMs) 返回 true 表示本进程抢到了；false 表示别人刚刚发过了，跳过。
+ * 路径固定在项目根 data 目录，两个进程共享：
+ *   Docker: /app/data/group-dedup/xxx.lock
+ *   本地:   ./data/group-dedup/xxx.lock
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { logger } from './logger.js';
 
-// 固定共享路径 —— 两个进程都用这个！
-// Docker 环境：WORKDIR /app → cwd=/app → /app/data/group-dedup.json
-// 本地开发：cwd=仓库根 → ./data/group-dedup.json
-// 子进程 spawn 时会显式传 RABBIT_SHARED_DEDUP_DIR 环境变量
-const SHARED_DEDUP_DIR = process.env.RABBIT_SHARED_DEDUP_DIR
+// 固定共享目录 —— 两个进程都用这个！
+const DEDUP_DIR = process.env.RABBIT_SHARED_DEDUP_DIR
   ?? path.resolve(process.cwd(), 'data');
 
-const FILE = path.join(SHARED_DEDUP_DIR, 'group-dedup.json');
-const WINDOW = 5_000;
+const WINDOW = 5_000; // 默认 5 秒，同一个动作一个群内只触发一次
 
 // 启动时打一条，方便确认路径正确
-import { logger } from './logger.js';
-logger.info(`[dedup] 共享锁文件: ${FILE} (cwd=${process.cwd()})`);
+logger.info(`[dedup] 原子锁目录: ${DEDUP_DIR} (cwd=${process.cwd()})`);
 
-function read(): Record<string, number> {
+/** 清理旧锁文件（超过 4 倍窗口的），防止文件无限膨胀 */
+function cleanup(): void {
   try {
-    if (!fs.existsSync(FILE)) return {};
-    return JSON.parse(fs.readFileSync(FILE, 'utf-8'));
+    const cutoff = Date.now() - WINDOW * 4;
+    for (const f of fs.readdirSync(DEDUP_DIR)) {
+      if (!f.endsWith('.lock')) continue;
+      const full = path.join(DEDUP_DIR, f);
+      try {
+        const ts = parseInt(fs.readFileSync(full, 'utf-8'), 10);
+        if (ts < cutoff) fs.unlinkSync(full);
+      } catch {
+        // 文件正在被另一个进程持有，或已删除——忽略
+      }
+    }
   } catch {
-    return {};
-  }
-}
-
-function write(data: Record<string, number>) {
-  try {
-    fs.mkdirSync(SHARED_DEDUP_DIR, { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf-8');
-  } catch {
-    // 写不进去就放弃，大不了不去重
+    // 目录不存在或无权限，忽略
   }
 }
 
@@ -62,21 +59,48 @@ function write(data: Record<string, number>) {
  */
 export function tryAcquire(groupKey: string, action: string, windowMs = WINDOW): boolean {
   if (!groupKey) return true;
+
+  // 确保目录存在
+  try { fs.mkdirSync(DEDUP_DIR, { recursive: true }); } catch { /* ignore */ }
+
+  // 锁文件名：key=群+动作；用 .lock 后缀
+  // 不能把原始 key 当文件名（含冒号等非法字符），简单 hash 一下
   const key = `${groupKey}:${action}`;
-  const now = Date.now();
-  const data = read();
+  const hash = key.split('').reduce((acc, c) => ((acc << 5) - acc + c.charCodeAt(0)) | 0, 0);
+  const lockFile = path.join(DEDUP_DIR, `dedup_${Math.abs(hash)}.lock`);
 
-  if (data[key] && now - data[key] < windowMs) {
-    // 窗口内已经被别人触发过
-    return false;
+  // 原子创建！'wx' = O_CREAT | O_EXCL，OS 级别保证只有一个成功
+  let fd: number;
+  try {
+    fd = fs.openSync(lockFile, 'wx');
+  } catch (e: any) {
+    if (e?.code === 'EEXIST') {
+      // 锁文件已存在 —— 检查是否过期
+      try {
+        const ts = parseInt(fs.readFileSync(lockFile, 'utf-8'), 10);
+        if (Date.now() - ts > windowMs) {
+          // 过期了！删除重试（可能失败，另一进程刚好创建）
+          try { fs.unlinkSync(lockFile); } catch { /* 被别人抢先了 */ }
+          return tryAcquire(groupKey, action, windowMs); // 重试一次
+        }
+        // 窗口内，锁被别人持有
+        return false;
+      } catch {
+        // 读失败了（文件刚好被删），重试一次
+        return tryAcquire(groupKey, action, windowMs);
+      }
+    }
+    // 其他错误（权限、磁盘满等）——不要阻塞
+    logger.warn(`[dedup] 创建锁文件失败: ${e?.message ?? e}`);
+    return true;
   }
 
-  // 写进去（覆盖旧值），同时把太老的 key 清掉避免文件无限膨胀
-  data[key] = now;
-  const cutoff = now - windowMs * 4;
-  for (const k of Object.keys(data)) {
-    if (data[k] < cutoff) delete data[k];
-  }
-  write(data);
+  // 创建成功！写入 timestamp 作为锁的有效期
+  fs.writeSync(fd, String(Date.now()));
+  fs.closeSync(fd);
+
+  // 定期清理（1% 概率触发，避免每次 tryAcquire 都扫目录）
+  if (Math.random() < 0.01) cleanup();
+
   return true;
 }
