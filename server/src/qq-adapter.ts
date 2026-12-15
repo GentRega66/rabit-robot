@@ -3,6 +3,15 @@ import type { BotConfig, ChatImage, ChatMessage } from './types.js';
 import { logger } from './logger.js';
 
 /**
+ * QQAdapter.send() 的可选参数。
+ * @param atUserId 被 @ 的用户 openid（群聊传 member_openid，频道传 user_openid）。
+ *   有值时走 markdown 消息类型（msg_type=2），QQ 客户端才会渲染 @ 标签并通知到对方。
+ */
+export interface SendOptions {
+  atUserId?: string;
+}
+
+/**
  * QQ 官方机器人协议适配层（API v2）
  *
  * 事件来源：
@@ -17,6 +26,13 @@ export interface QQAdapterEvents {
 export class QQAdapter {
   private client: QQClient | null = null;
   private listeners: QQAdapterEvents;
+  /**
+   * inbound 消息去重：QQ 协议对同一条群消息会发两个事件
+   * （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE），id 相同。
+   * 只在 id 维度做 10 秒窗口内一次性处理，避免 engine 收到两条相同消息。
+   */
+  private seenMsg = new Map<string, { t: number; atBot: boolean }>();
+  private static readonly INBOUND_DEDUP_MS = 10_000;
 
   constructor(
     private config: BotConfig,
@@ -172,30 +188,53 @@ export class QQAdapter {
   /**
    * 主动发消息
    * @param target 子频道 ID（频道消息）/ group_openid（QQ 群消息）
+   * @param opts  可选：带 @ 指定用户时传 { atUserId: '...' }
    * @returns 是否发送成功
    */
-  async send(target: string, content: string, replyMessageId?: string, msgSeq?: number): Promise<boolean> {
+  async send(
+    target: string,
+    content: string,
+    replyMessageId?: string,
+    msgSeq?: number,
+    opts?: SendOptions,
+  ): Promise<boolean> {
     if (!this.client) {
       logger.warn('尚未连接 QQ 网关，无法发送消息');
       return false;
     }
+    const hasAt = !!opts?.atUserId;
+    // @ 时转成 markdown：<qqbot-at-user id="..." /> 放在正文前面
+    const markdownContent = hasAt
+      ? `<qqbot-at-user id="${opts!.atUserId}" /> ${content}`
+      : content;
     try {
-      // 先按频道发 → 失败按群发
-      try {
-        await this.client.sendChannelMessage(target, content, replyMessageId);
-        logger.info(`[QQ] ✅ 发送成功（频道）target=${target.slice(0, 8)}…`);
-      } catch {
+      if (hasAt) {
+        // 带 @ → 只能用 markdown，先按频道发 → 失败按群发
         try {
-          await this.client.sendGroupMessage(target, content, replyMessageId, msgSeq);
-          logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
-        } catch (e: any) {
-          // 极端情况下序号仍冲突，换一个区间重试一次
-          if (replyMessageId && String(e?.message ?? '').includes('40054005')) {
-            logger.warn('[QQ] msg_seq 冲突，换序号重试');
-            await this.client.sendGroupMessage(target, content, replyMessageId, (msgSeq ?? 1) + 100);
-            logger.info(`[QQ] ✅ 重试发送成功（群）target=${target.slice(0, 8)}…`);
-          } else {
-            throw e;
+          await this.client.sendChannelMarkdown(target, markdownContent, replyMessageId);
+          logger.info(`[QQ] ✅ 发送成功（频道+@）target=${target.slice(0, 8)}…`);
+        } catch {
+          await this.client.sendGroupMarkdown(target, markdownContent, replyMessageId, msgSeq);
+          logger.info(`[QQ] ✅ 发送成功（群+@）target=${target.slice(0, 8)}…`);
+        }
+      } else {
+        // 纯文本：保持原有"频道→群"降级链
+        try {
+          await this.client.sendChannelMessage(target, content, replyMessageId);
+          logger.info(`[QQ] ✅ 发送成功（频道）target=${target.slice(0, 8)}…`);
+        } catch {
+          try {
+            await this.client.sendGroupMessage(target, content, replyMessageId, msgSeq);
+            logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
+          } catch (e: any) {
+            // 极端情况下序号仍冲突，换一个区间重试一次
+            if (replyMessageId && String(e?.message ?? '').includes('40054005')) {
+              logger.warn('[QQ] msg_seq 冲突，换序号重试');
+              await this.client.sendGroupMessage(target, content, replyMessageId, (msgSeq ?? 1) + 100);
+              logger.info(`[QQ] ✅ 重试发送成功（群）target=${target.slice(0, 8)}…`);
+            } else {
+              throw e;
+            }
           }
         }
       }
@@ -209,6 +248,9 @@ export class QQAdapter {
             '可在 QQ 开放平台申请权限，或把 proactive.enabled 设为 false。',
         );
       }
+      if (hasAt && (msg.includes('markdown') || msg.includes('msg_type'))) {
+        logger.warn('[QQ] 群聊 @ 用户失败：该群可能不支持 markdown 消息或机器人无权限。');
+      }
       return false;
     }
   }
@@ -217,6 +259,39 @@ export class QQAdapter {
 
   private translate(raw: any, kind: 'channel' | 'group' | 'dm', atBot: boolean) {
     try {
+      // inbound 消息去重：QQ 协议对同一条群消息会发两个事件
+      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE），id 相同。
+      // 策略：
+      //   - 第一次见某 msgId → 处理 + 记录 atBot 状态
+      //   - 已见过且之前 atBot=false、现在 atBot=true → 升级处理（被 @ 更重要）
+      //     这种情况说明 NON-AT 事件先到，但我们需要让 AT 事件触发真正的回复
+      //   - 其他见过的情况 → 跳过
+      const msgId = String(raw?.id ?? '');
+      if (msgId) {
+        const prev = this.seenMsg.get(msgId);
+        if (prev) {
+          const prevAtBot = prev.atBot;
+          // 已见过：只有「之前没 @ 现在 @」这个场景才升级重处理，其余跳过
+          if (prevAtBot && !atBot) {
+            logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 已由 @事件 处理过，跳过重复`);
+            return;
+          }
+          if (!prevAtBot && !atBot) {
+            logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 已处理过，跳过重复`);
+            return;
+          }
+          // 剩下的是 prevAtBot=false && atBot=true → 升级处理（fall through）
+          logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 升级为 @事件 重处理`);
+        }
+        // 清理过期旧记录
+        const now = Date.now();
+        for (const [k, v] of this.seenMsg) {
+          if (now - v.t > QQAdapter.INBOUND_DEDUP_MS) this.seenMsg.delete(k);
+        }
+        // 同时存 timestamp（过期清理用）和 atBot 标志（升级判断用）
+        this.seenMsg.set(msgId, { t: now, atBot });
+      }
+
       // GROUP_MESSAGE_CREATE 是群里所有消息，排除机器人自己发的
       if (raw.author?.bot) return;
 
