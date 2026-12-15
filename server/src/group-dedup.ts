@@ -1,21 +1,38 @@
 /**
  * 群事件去重 —— 跨进程（跨 engine）的短窗口去重
  *
- * 同一个 QQ 群里跑着多个机器人（爱弥斯 + 大肥鱼），它们各自独立监听同一群消息，
+ * 同一个 QQ 群里跑着多个机器人（主进程 + 子进程），它们各自独立监听同一群消息，
  * 复读（+1）、help 菜单、what-to-eat 等动作会被重复触发两次。
  *
- * 本模块用 DATA_DIR 下一个 JSON 文件做跨进程锁：
+ * 本模块用一个共享 JSON 文件做跨进程锁。
+ *
+ * ⚠️ 关键设计：文件路径必须是两个进程**共同可访问**的！
+ *   子进程的 RABBIT_DATA_DIR 是独立的 bots/bot/data，
+ *   不能用 DATA_DIR，要用项目根下固定的 dedup 目录。
+ *   Docker 环境下：/app/data/group-dedup.json（宿主机 volume 挂载的共享目录）
+ *   本地开发时：./data/group-dedup.json
+ *
  *   key = `${groupKey}:${action}`
  *   value = timestamp（毫秒）
  *
- * tryAcquire(key, windowMs) 返回 true 表示本进程抢到了；false 表示别人刚刚发过了，跳过。
+ *   tryAcquire(key, windowMs) 返回 true 表示本进程抢到了；false 表示别人刚刚发过了，跳过。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from './paths.js';
 
-const FILE = path.join(DATA_DIR, 'group-dedup.json');
-const WINDOW = 5_000; // 默认 5 秒，同一个动作一个群内只触发一次
+// 固定共享路径 —— 两个进程都用这个！
+// Docker 环境：WORKDIR /app → cwd=/app → /app/data/group-dedup.json
+// 本地开发：cwd=仓库根 → ./data/group-dedup.json
+// 子进程 spawn 时会显式传 RABBIT_SHARED_DEDUP_DIR 环境变量
+const SHARED_DEDUP_DIR = process.env.RABBIT_SHARED_DEDUP_DIR
+  ?? path.resolve(process.cwd(), 'data');
+
+const FILE = path.join(SHARED_DEDUP_DIR, 'group-dedup.json');
+const WINDOW = 5_000;
+
+// 启动时打一条，方便确认路径正确
+import { logger } from './logger.js';
+logger.info(`[dedup] 共享锁文件: ${FILE} (cwd=${process.cwd()})`);
 
 function read(): Record<string, number> {
   try {
@@ -28,10 +45,10 @@ function read(): Record<string, number> {
 
 function write(data: Record<string, number>) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(SHARED_DEDUP_DIR, { recursive: true });
     fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf-8');
   } catch {
-    // 写不进去就放弃，大不了不去重（本地存储在写多进程锁时偶尔会出竞态）
+    // 写不进去就放弃，大不了不去重
   }
 }
 
@@ -56,7 +73,7 @@ export function tryAcquire(groupKey: string, action: string, windowMs = WINDOW):
 
   // 写进去（覆盖旧值），同时把太老的 key 清掉避免文件无限膨胀
   data[key] = now;
-  const cutoff = now - windowMs * 4; // 保留最近 4 倍窗口内的条目，其他清掉
+  const cutoff = now - windowMs * 4;
   for (const k of Object.keys(data)) {
     if (data[k] < cutoff) delete data[k];
   }

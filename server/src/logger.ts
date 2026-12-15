@@ -18,6 +18,12 @@ class Logger {
   private wss: WebSocketServer | null = null;
   private history: LogEntry[] = [];
   private maxHistory = 500;
+  private pid: string;
+
+  constructor() {
+    // 缓存一次 pid：主进程和 fork 出来的子进程各自独立 logger 实例
+    this.pid = String(process.pid).padStart(5, ' ');
+  }
 
   attach(wss: WebSocketServer) {
     this.wss = wss;
@@ -34,7 +40,7 @@ class Logger {
     this.history.push(entry);
     if (this.history.length > this.maxHistory) this.history.shift();
 
-    const line = `[${new Date(entry.time).toISOString()}] [${level.toUpperCase()}] ${message}`;
+    const line = `[P${this.pid}] [${new Date(entry.time).toISOString()}] [${level.toUpperCase()}] ${message}`;
     if (level === 'error') console.error(line, meta ?? '');
     else if (level === 'warn') console.warn(line, meta ?? '');
     else console.log(line, meta ?? '');

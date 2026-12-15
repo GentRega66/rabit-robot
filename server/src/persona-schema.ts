@@ -12,7 +12,7 @@ const traitsSchema = z.object({
   neuroticism: z.number().min(1).max(10),
 });
 
-// ===== 爱弥斯完整默认 =====
+// ===== 默认人格模板（主进程） =====
 const AIMI_DEFAULTS = {
   name: '爱弥斯',
   age: '外表像 16 岁的少女（电子幽灵形态，永远停在那个年纪）',
@@ -98,7 +98,7 @@ const personaSchema = z.object({
 });
 
 export function personaSchemaDefault() {
-  // 返回完整爱弥斯（每次 clone 避免引用共享）
+  // 返回完整默认模板（每次 clone 避免引用共享）
   return JSON.parse(JSON.stringify(AIMI_DEFAULTS));
 }
 

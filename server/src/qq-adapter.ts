@@ -263,29 +263,27 @@ export class QQAdapter {
 
   private translate(raw: any, kind: 'channel' | 'group' | 'dm', atBot: boolean) {
     try {
-      // inbound 消息去重：QQ 协议对同一条群消息会发两个事件
-      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE），id 相同。
-      // 策略：
-      //   - 第一次见某 msgId → 处理 + 记录 atBot 状态
-      //   - 已见过且之前 atBot=false、现在 atBot=true → 升级处理（被 @ 更重要）
-      //     这种情况说明 NON-AT 事件先到，但我们需要让 AT 事件触发真正的回复
-      //   - 其他见过的情况 → 跳过
-      const msgId = String(raw?.id ?? '');
+      // inbound 消息去重：QQ 协议可能对同一条消息发多次事件
+      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE，或同事件重复投递）
+      // 按 raw.id 做 10 秒窗口去重。
+      const msgId = String(raw?.id ?? raw?.message_id ?? '');
+      const evtName = raw?.t ?? '(unknown)';
+      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} kind=${kind} atBot=${atBot} evt=${evtName}`);
       if (msgId) {
         const prev = this.seenMsg.get(msgId);
         if (prev) {
           const prevAtBot = prev.atBot;
           // 已见过：只有「之前没 @ 现在 @」这个场景才升级重处理，其余跳过
           if (prevAtBot && !atBot) {
-            logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 已由 @事件 处理过，跳过重复`);
+            logger.info(`[QQ] 🚫 消息 ${msgId.slice(0, 10)}… 已由 @事件 处理过，跳过重复`);
             return;
           }
           if (!prevAtBot && !atBot) {
-            logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 已处理过，跳过重复`);
+            logger.info(`[QQ] 🚫 消息 ${msgId.slice(0, 10)}… 已处理过，跳过重复`);
             return;
           }
           // 剩下的是 prevAtBot=false && atBot=true → 升级处理（fall through）
-          logger.debug(`[QQ] 消息 ${msgId.slice(0, 10)}… 升级为 @事件 重处理`);
+          logger.info(`[QQ] 🔄 消息 ${msgId.slice(0, 10)}… 升级为 @事件 重处理`);
         }
         // 清理过期旧记录
         const now = Date.now();
