@@ -1,3 +1,7 @@
+/**
+ * Token 用量统计 — 按 Provider / 模型 / 用途分桶
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';

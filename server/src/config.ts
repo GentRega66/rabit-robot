@@ -1,3 +1,7 @@
+/**
+ * 配置加载 & Zod Schema — loadConfig/saveConfig/schema
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'yaml';

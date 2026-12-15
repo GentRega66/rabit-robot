@@ -1,3 +1,7 @@
+/**
+ * Persona Zod Schema — 编译 / 运行 / Emergent
+ */
+
 import { z } from 'zod';
 
 const traitsSchema = z.object({

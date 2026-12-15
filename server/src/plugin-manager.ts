@@ -1,3 +1,7 @@
+/**
+ * PluginManager — 内建 + 外部插件加载 & dispatch
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';

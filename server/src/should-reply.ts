@@ -1,3 +1,7 @@
+/**
+ * ReplyGate — 群聊接话闸门（关键词 / 概率 / 模型拍板）
+ */
+
 import type { ChatMessage, Persona, LLMProvider, TranscriptLine, ReplyConfig } from './types.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';

@@ -1,3 +1,7 @@
+/**
+ * QQAdapter — QQ 官方协议适配层（API v2）
+ */
+
 import { QQClient, EV } from './qq-client.js';
 import type { BotConfig, ChatImage, ChatMessage } from './types.js';
 import { logger } from './logger.js';

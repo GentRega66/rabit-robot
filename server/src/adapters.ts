@@ -1,3 +1,7 @@
+/**
+ * LLM Chat Adapter — 本地 / DSH 双通道
+ */
+
 import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, HandleOptions, LLMProvider, TranscriptLine } from './types.js';
 import { sessionKeyOf } from './types.js';
 import { getActiveProvider } from './config.js';

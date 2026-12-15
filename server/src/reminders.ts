@@ -1,3 +1,7 @@
+/**
+ * ReminderService — 聊天里建提醒，到点主动发到群里或私聊
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';

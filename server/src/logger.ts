@@ -1,3 +1,7 @@
+/**
+ * 日志系统 — console + 环形 history buffer + WS 推送
+ */
+
 import { WebSocketServer } from 'ws';
 import type { LogLevel } from './types.js';
 

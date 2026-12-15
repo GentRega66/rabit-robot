@@ -1,3 +1,7 @@
+/**
+ * NewBotEngine — 消息处理核心（onMessage → 队列 → 闸门 → 回复）
+ */
+
 import path from 'node:path';
 import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, TranscriptLine } from './types.js';
 import { sessionKeyOf } from './types.js';
@@ -81,6 +85,9 @@ export class NewBotEngine {
     // 构造时就准备好知识库，保证控制台在 engine.start() 完成前也能读写
     this.knowledge = new KnowledgeBase(config);
   }
+// ───────────────────────────────────────────────────────
+// ╭─ ① 生命周期（初始化所有子模块 → 插件 → QQ 网关 → reminders → proactive）
+// ───────────────────────────────────────────────────────
 
   async start() {
     logger.info('🐰 Rabbit Robot 启动中…');
@@ -222,6 +229,9 @@ export class NewBotEngine {
     await this.qq?.stop();
     logger.info('🛑 Rabbit Robot 已停止');
   }
+// ───────────────────────────────────────────────────────
+// ╭─ ② 配置热重载
+// ───────────────────────────────────────────────────────
 
   async reloadConfig(next: BotConfig) {
     const prevQQ = { ...this.config.qq };
@@ -268,6 +278,9 @@ export class NewBotEngine {
   }
 
   /** 主动搭话用的 System Prompt：人设 + 当前情绪 + 最近聊天 */
+// ───────────────────────────────────────────────────────
+// ╭─ ③ 主动搭话 prompt & 群资料 API（digest / sync / state）
+// ───────────────────────────────────────────────────────
   private buildProactivePrompt(key: string, transcript: string): string {
     const profile = this.groupStore.get(key);
     const parts = [buildPersonaSystemPrompt(this.config, {
@@ -335,6 +348,9 @@ export class NewBotEngine {
       logger.debug(`[engine] 拉群资料失败（非致命）: ${String(e?.message ?? e).slice(0, 120)}`);
     }
   }
+// ───────────────────────────────────────────────────────
+// ╭─ ④ 消息入口 onMessage —— transcripts → 记忆 → 插件 → 闸门 → 队列
+// ───────────────────────────────────────────────────────
 
   private async onMessage(msg: ChatMessage) {
     const key = sessionKeyOf(msg);
@@ -580,6 +596,9 @@ export class NewBotEngine {
    * 处理**一条**消息（或合并消息）的完整回复管线：闸门 → 复读 → should-reply → adapter.handle → sendReply。
    * 被队列和直接调用两条路径共用。
    */
+// ───────────────────────────────────────────────────────
+// ╭─ ⑤ 单条回复管线 —— 闸门 → 复读 → should-reply → adapter.handle → sendReply
+// ───────────────────────────────────────────────────────
   private async processSingleMessage(msg: ChatMessage, recent: TranscriptLine[], key: string, hasImage: boolean) {
     // ===== 主动回复管线 =====
     //   - 被 @ 必回
@@ -719,6 +738,9 @@ export class NewBotEngine {
    * 检测群聊「复读」：上一条是别人说的、90 秒内、内容几乎一样 → 用「+1」附和。
    * 同一波复读只跟一次；短时间内也不反复刷「+1」。返回要发的内容，不构成复读返回 null。
    */
+// ───────────────────────────────────────────────────────
+// ╭─ ⑥ 群聊复读检测（队形附和 + chorus per-engine 去重）
+// ───────────────────────────────────────────────────────
   private plusOneReply(key: string, msg: ChatMessage, recent: TranscriptLine[]): string | null {
     if (!key || (!msg.groupOpenid && !msg.guildId)) return null;
     const content = normalizeRepeat(msg.content);
@@ -789,6 +811,9 @@ export class NewBotEngine {
   }
 
   /** 把一条用户消息放进记忆缓冲（命令、空消息不进） */
+// ───────────────────────────────────────────────────────
+// ╭─ ⑦ 记忆管线 —— Mem0 只存用户消息，掐断"自我强化"循环
+// ───────────────────────────────────────────────────────
   private noteUserForMemory(key: string, msg: ChatMessage) {
     if (!key || !this.mem0?.enabled || !this.config.mem0.autoStore) return;
     const text = msg.content.trim();
@@ -839,6 +864,9 @@ export class NewBotEngine {
   }
 
   /** 每条消息的上下文：在基础 ctx 上挂当前会话的定时提醒工具 */
+// ───────────────────────────────────────────────────────
+// ╭─ ⑧ LLM 上下文构建 —— BotContext / MemoryTool 注入
+// ───────────────────────────────────────────────────────
   private buildMsgContext(msg: ChatMessage, key: string): BotContext {
     const target = msg.groupOpenid || msg.channelId;
     if (!key || !target) return this.ctx;
@@ -949,6 +977,9 @@ export class NewBotEngine {
   }
 
   /** 是否给这条回复配语音：被叫 +（概率 或 对方明确要语音）+ 每日额度 */
+// ───────────────────────────────────────────────────────
+// ╭─ ⑨ 主动搭话（安静多久才开口 / 每天次数上限 / 是否被禁）
+// ───────────────────────────────────────────────────────
   private shouldSpeak(msg: ChatMessage, byKeyword = false): boolean {
     const t = this.config.tts;
     if (!t?.enabled) return false;
@@ -972,6 +1003,9 @@ export class NewBotEngine {
     if (this.mediaSentToday.day !== day) this.mediaSentToday = { day, count: 0 };
     return Math.max(0, m.maxPerDay - this.mediaSentToday.count);
   }
+// ───────────────────────────────────────────────────────
+// ╭─ ⑩ 统一发送管线 —— sendReply → TTS 合成 → 语音发失败降级文字 → 图片补发
+// ───────────────────────────────────────────────────────
 
   private async sendReply(reply: BotReply): Promise<boolean> {
     const mediaCfg = this.config.media;
