@@ -5,6 +5,7 @@
 import { QQClient, EV } from './qq-client.js';
 import type { BotConfig, ChatImage, ChatMessage } from './types.js';
 import { logger } from './logger.js';
+import { contentKey } from './group-dedup.js';
 
 /**
  * QQAdapter.send() 的可选参数。
@@ -263,37 +264,6 @@ export class QQAdapter {
 
   private translate(raw: any, kind: 'channel' | 'group' | 'dm', atBot: boolean) {
     try {
-      // inbound 消息去重：QQ 协议可能对同一条消息发多次事件
-      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE，或同事件重复投递）
-      // 按 raw.id 做 10 秒窗口去重。
-      const msgId = String(raw?.id ?? raw?.message_id ?? '');
-      const evtName = raw?.t ?? '(unknown)';
-      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} kind=${kind} atBot=${atBot} evt=${evtName}`);
-      if (msgId) {
-        const prev = this.seenMsg.get(msgId);
-        if (prev) {
-          const prevAtBot = prev.atBot;
-          // 已见过：只有「之前没 @ 现在 @」这个场景才升级重处理，其余跳过
-          if (prevAtBot && !atBot) {
-            logger.info(`[QQ] 🚫 消息 ${msgId.slice(0, 10)}… 已由 @事件 处理过，跳过重复`);
-            return;
-          }
-          if (!prevAtBot && !atBot) {
-            logger.info(`[QQ] 🚫 消息 ${msgId.slice(0, 10)}… 已处理过，跳过重复`);
-            return;
-          }
-          // 剩下的是 prevAtBot=false && atBot=true → 升级处理（fall through）
-          logger.info(`[QQ] 🔄 消息 ${msgId.slice(0, 10)}… 升级为 @事件 重处理`);
-        }
-        // 清理过期旧记录
-        const now = Date.now();
-        for (const [k, v] of this.seenMsg) {
-          if (now - v.t > QQAdapter.INBOUND_DEDUP_MS) this.seenMsg.delete(k);
-        }
-        // 同时存 timestamp（过期清理用）和 atBot 标志（升级判断用）
-        this.seenMsg.set(msgId, { t: now, atBot });
-      }
-
       // GROUP_MESSAGE_CREATE 是群里所有消息，排除机器人自己发的
       if (raw.author?.bot) return;
 
@@ -302,17 +272,53 @@ export class QQAdapter {
       const userId = author.id ?? author.member_openid ?? raw.user_openid ?? raw.group_member_openid ?? '';
       const rawName = author.username ?? author.nickname ?? author.member_nick ?? '';
       const username = rawName || (userId ? `群友${userId.slice(-4)}` : '群友');
+      const content = this.cleanContent(raw.content ?? '', raw);
+      const msgId = String(raw?.id ?? raw?.message_id ?? '');
+
+      // inbound 消息去重：QQ 协议可能对同一条消息投递多个事件
+      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE，或网关重连后的重复投递）。
+      //
+      // ⚠️ 不能用 raw.id 当去重键——QQ 群消息的 raw.id 会在不同消息之间复用
+      // （实测两条完全不同的消息拿到了同一个 id），用它去重会误杀正常消息。
+      // 这里改用「发送者 + 正文」做键：同一条消息无论投递几次，这两项都一致。
+      const evtName = raw?.t ?? '(unknown)';
+      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} from=${userId.slice(-6)} atBot=${atBot} evt=${evtName}`);
+      const dedupKey = userId && content ? `${userId}:${contentKey(content)}` : msgId;
+      if (dedupKey) {
+        const prev = this.seenMsg.get(dedupKey);
+        if (prev) {
+          const prevAtBot = prev.atBot;
+          // 已见过：只有「之前没 @ 现在 @」这个场景才升级重处理，其余跳过
+          if (prevAtBot && !atBot) {
+            logger.info(`[QQ] 🚫 同一条消息重复投递（已由 @事件 处理过），跳过`);
+            return;
+          }
+          if (!prevAtBot && !atBot) {
+            logger.info(`[QQ] 🚫 同一条消息重复投递，跳过`);
+            return;
+          }
+          // 剩下的是 prevAtBot=false && atBot=true → 升级处理（fall through）
+          logger.info(`[QQ] 🔄 同一条消息升级为 @事件 重处理`);
+        }
+        // 清理过期旧记录
+        const now = Date.now();
+        for (const [k, v] of this.seenMsg) {
+          if (now - v.t > QQAdapter.INBOUND_DEDUP_MS) this.seenMsg.delete(k);
+        }
+        // 同时存 timestamp（过期清理用）和 atBot 标志（升级判断用）
+        this.seenMsg.set(dedupKey, { t: now, atBot });
+      }
 
       const isDm = kind === 'dm';
       const msg: ChatMessage = {
-        id: raw.id ?? raw.msg_id ?? '',
+        id: msgId,
         guildId: raw.guild_id ?? '',
         // 私聊没有 channel_id，用对方 openid 当目标/会话键，发送时也用它
         channelId: isDm ? userId : (raw.channel_id ?? ''),
         groupOpenid: raw.group_openid ?? '',
         userId,
         username,
-        content: this.cleanContent(raw.content ?? '', raw),
+        content,
         images: this.extractImages(raw),
         timestamp: raw.timestamp ? new Date(raw.timestamp).getTime() : Date.now(),
         atBot,

@@ -1039,11 +1039,13 @@ export class NewBotEngine {
     const segments = text ? [text] : [];
 
     // 每段都带上 msg_id：QQ 群里不带 msg_id 会被当成主动消息，没权限会直接失败
-    // msg_seq 必须逐段递增，否则 QQ 会以「消息被去重」拒掉第 2 段之后的内容
-    const sendSegments = async (seqOffset: number): Promise<boolean> => {
+    // ⚠️ msg_seq 必须全局递增：QQ 群消息的 raw.id 会复用（不同消息可能拿到同一个 id），
+    // 如果每次都从 1 开始，用复用 id 回复时会撞上「该 msg_id 的 seq=1 已用过」→ 40054005，
+    // 表现为语音永远发不出去、退回文字，或者同一句话被重发两条。
+    const sendSegments = async (): Promise<boolean> => {
       for (let i = 0; i < segments.length; i++) {
         if (i > 0) await sleep(typingDelay(segments[i]));
-        const seq = seqOffset + i + 1;
+        const seq = nextReplySeq();
         const ok = reply.dm
           ? await this.qq.sendPrivate(reply.channelId, segments[i], reply.replyMessageId, seq)
           : await this.qq.send(reply.channelId, segments[i], reply.replyMessageId, seq);
@@ -1052,7 +1054,7 @@ export class NewBotEngine {
       return true;
     };
 
-    const sendImages = async (seqStart: number) => {
+    const sendImages = async () => {
       for (let j = 0; j < images.length; j++) {
         await sleep(300);
         const token = images[j];
@@ -1066,9 +1068,9 @@ export class NewBotEngine {
         if (!url) continue;
         try {
           if (reply.dm) {
-            await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, seqStart + j);
+            await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
           } else {
-            await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, seqStart + j);
+            await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
           }
           this.mediaSentToday.count++;
           if (stickerId) this.mediaLibrary.markUsed(stickerId);
@@ -1092,14 +1094,14 @@ export class NewBotEngine {
       logger.info(`[tts] 合成${audio ? '完成' : '失败'} ${Date.now() - t0}ms`);
     }
     if (audio) {
-      if (images.length) await sendImages(1);
+      if (images.length) await sendImages();
       const ok = await this.qq.sendVoice(
         reply.channelId,
         audio.data,
         audio.fileName,
         !!reply.dm,
         reply.replyMessageId,
-        images.length + 1,
+        nextReplySeq(),
       );
       if (ok) {
         this.ttsSentToday.count++;
@@ -1108,17 +1110,32 @@ export class NewBotEngine {
       }
       // 语音没发出去时退回文字，避免这条回复彻底消失
       logger.warn('[tts] 语音发送失败，改发文字');
-      return await sendSegments(images.length + 1);
+      return await sendSegments();
     }
 
     // 没有语音：正常发文字，再补图片
-    const allOk = await sendSegments(0);
-    if (allOk && images.length) await sendImages(segments.length + 1);
+    const allOk = await sendSegments();
+    if (allOk && images.length) await sendImages();
     return allOk;
   }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 被动回复序号（msg_seq）全局自增。
+ *
+ * QQ 群消息的 raw.id 在机器人视角下会复用——不同消息可能拿到同一个 id。
+ * 如果用固定 seq（每段都从 1 开始），一旦复用的 id 撞上之前的 seq，QQ 会返回
+ * 40054005「消息被去重」，表现为语音发不出去、被迫退回文字，甚至重复发送。
+ * 这里保证每个进程内每次发送都拿到一个不同的序号（1~90 循环），
+ * 同一个 msg_id 下的多次回复也永远不会重复。
+ */
+let replySeqCounter = 0;
+function nextReplySeq(): number {
+  replySeqCounter = (replySeqCounter % 90) + 1;
+  return replySeqCounter;
+}
 
 /**
  * 从回复正文中抽出图片标记：
