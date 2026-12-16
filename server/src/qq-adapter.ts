@@ -231,14 +231,14 @@ export class QQAdapter {
             await this.client.sendGroupMessage(target, content, replyMessageId, msgSeq);
             logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
           } catch (e: any) {
-            // 极端情况下序号仍冲突，换一个区间重试一次
+            // 40054005 = 同一个 msg_id 的这个 msg_seq 已经回复过。
+            // 说明这条消息此前已经成功发出去了（重复事件 / 重试 导致的二次处理），
+            // 此时换序号重发只会在群里再贴一条一模一样的话——直接当作已发送，不再重发。
             if (replyMessageId && String(e?.message ?? '').includes('40054005')) {
-              logger.warn('[QQ] msg_seq 冲突，换序号重试');
-              await this.client.sendGroupMessage(target, content, replyMessageId, (msgSeq ?? 1) + 100);
-              logger.info(`[QQ] ✅ 重试发送成功（群）target=${target.slice(0, 8)}…`);
-            } else {
-              throw e;
+              logger.warn('[QQ] msg_seq 冲突（该消息已回复过），跳过重发以避免重复');
+              return true;
             }
+            throw e;
           }
         }
       }

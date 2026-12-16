@@ -12,7 +12,7 @@ import { chat } from './llm-provider.js';
 import { ReminderService } from './reminders.js';
 import type { Reminder } from './reminders.js';
 import { GroupStore } from './group-store.js';
-import { tryAcquire } from './group-dedup.js';
+import { tryAcquire, contentKey } from './group-dedup.js';
 import { GroupDigest } from './group-digest.js';
 import { Mem0Client } from './mem0-client.js';
 import { MoodStore } from './mood.js';
@@ -621,7 +621,9 @@ export class NewBotEngine {
     // 注意：plusOneReply 内部还有 per-engine 的 chorus 去重，这里再加跨 engine 去重
     if (gate && (gate.action === 'decide' || gate.reason.startsWith('lottery-miss'))) {
       let plus: string | null = null;
-      if (!tryAcquire(key, 'repeat')) {
+      // 窗口 30 秒：should-reply 的 LLM 判定可能耗时十几秒，
+      // 两个进程处理同一条消息的时间差很容易超过 5 秒，窗口太短等于没锁
+      if (!tryAcquire(key, 'repeat', 30_000)) {
         logger.debug(`[engine] 复读去重跳过（群内另一个机器人刚复读过）`);
       } else {
         plus = hasImage ? null : this.plusOneReply(key, msg, recent);
@@ -695,10 +697,12 @@ export class NewBotEngine {
 
     logger.info(`[engine] 接话 (${replyReason}${writerMode ? ' · 文豪' : ''}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
 
-    // 跨 engine 去重：同一个群的正常 LLM 回复，5 秒内只让一个机器人触发
-    // 但如果消息里明确 @ 了本机器人（atBot=true），保留——两个机器人被同时 @ 时各自回复
+    // 跨 engine 去重：同一个群的正常 LLM 回复，30 秒内只让一个机器人触发
+    // 窗口必须大于 shouldReplyLLM 的耗时（实测 3~14 秒）——否则后处理完的那个
+    // 进程会看到锁已过期，照样抢到，导致群里同一句话被两个机器人各回一遍
+    // 如果消息里明确 @ 了本机器人（atBot=true），保留——两个机器人被同时 @ 时各自回复
     const isAtBot = msg.atBot || replyReason === 'atBot';
-    if (!isAtBot && !tryAcquire(key, 'reply')) {
+    if (!isAtBot && !tryAcquire(key, 'reply', 30_000)) {
       logger.info(`[engine] 正常回复去重跳过（群内另一个机器人刚回复过同一条消息）`);
       return;
     }
@@ -1008,6 +1012,20 @@ export class NewBotEngine {
 // ───────────────────────────────────────────────────────
 
   private async sendReply(reply: BotReply): Promise<boolean> {
+    // ===== 最后防线：发送层内容级跨进程去重 =====
+    // 上面各条路径（插件 / 复读 / LLM 回复 / 提醒 / 主动搭话）都有各自的锁，
+    // 但只要任何一条漏网（比如队列延迟、LLM 耗时差、将来新加路径），群里就会出现两条一样的话。
+    // 这里以「群 + 归一化后的正文」为键，60 秒内只允许发送一次——
+    // 不管上游是哪条路径、是哪个进程，同一句话在这个群里最多出现一次。
+    // 私聊不参与（用户点名的单人会话，重复概率低且不该吞消息）。
+    if (!reply.dm && reply.content) {
+      const ck = contentKey(reply.content);
+      if (!tryAcquire(reply.channelId, `send:${ck}`, 60_000)) {
+        logger.info(`[engine] 发送层去重跳过（同内容 60 秒内已发过）: "${reply.content.slice(0, 30)}"`);
+        return false;
+      }
+    }
+
     const mediaCfg = this.config.media;
     // 媒体能力关闭时不发图；开启也受「单条上限」和「每日上限」约束
     const maxImages = mediaCfg.enabled
