@@ -59,12 +59,18 @@ export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona
   if (gate.mode === 'active') return { action: 'decide', reason: 'mode:active' };
 
   let p = Math.min(1, Math.max(0, gate.probability ?? 0));
-  // 外向性高的人格在潜水模式下也更愿意搭话（最多 ×1.5），内向的更安静（最低 ×0.6）
-  const ext = persona?.traits?.extroversion;
+
+  // 外向性从两个可能的路径读：Persona 接口有 traits.extroversion，
+  // PersonaContext（engine 传进来的）直接在顶层有 extroversion。
+  // 之前只读 traits.extroversion，导致 PersonaContext 场景下读不到 → factor 不应用，
+  // probability 永远是配置的原值（0.02）。读对之后，内向人格（ext<5）会进一步压低概率。
+  const ext = (persona as any)?.traits?.extroversion ?? (persona as any)?.extroversion;
   if (typeof ext === 'number') {
+    // factor: ext=1 时 0.6（最安静），ext=10 时 1.75（最活泼，封顶 1.5）
     const factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
     p = Math.min(1, p * factor);
   }
+
   if (Math.random() < p) return { action: 'decide', reason: `lottery:${p.toFixed(2)}` };
   return { action: 'skip', reason: `lottery-miss:${p.toFixed(2)}` };
 }
