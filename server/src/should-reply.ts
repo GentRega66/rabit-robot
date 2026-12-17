@@ -191,17 +191,23 @@ export async function shouldReplyLLM(
     },
   ];
 
-  // --- 3. 调 LLM，只出 1 token ---
+  // --- 3. 调 LLM，只出 1 token（带 timeout 防卡推理模型）---
   const t0 = Date.now();
+  const DECIDE_TIMEOUT_MS = 15_000; // 判定只需要 1 token，15s 足够了
   try {
-    const raw = await chat(provider, {
-      model: modelId,
-      messages,
-      // 推理模型会先花 token 思考：4 个 token 会被思考吃光导致正文为空，这里给足
-      max_tokens: reasoningEffort ? 256 : 4,
-      temperature: 0.1,     // 判定要稳定，不要随机
-      reasoning_effort: reasoningEffort || undefined,
-    });
+    const raw = await Promise.race([
+      chat(provider, {
+        model: modelId,
+        messages,
+        // 推理模型会先花 token 思考：4 个 token 会被思考吃光导致正文为空，这里给足
+        max_tokens: reasoningEffort ? 256 : 4,
+        temperature: 0.1,     // 判定要稳定，不要随机
+        reasoning_effort: reasoningEffort || undefined,
+      }),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error(`timeout after ${DECIDE_TIMEOUT_MS}ms`)), DECIDE_TIMEOUT_MS),
+      ),
+    ]);
     const dt = Date.now() - t0;
 
     const decision = raw.trim().toUpperCase();
@@ -211,7 +217,13 @@ export async function shouldReplyLLM(
     logger.info(`[should-reply-llm] ${isReply ? '✅ REPLY' : '❌ SKIP'} ${reason}: "${msg.content.slice(0, 50)}"`);
     return { reply: isReply, reason };
   } catch (err: any) {
-    // LLM 判定失败 → 保守策略：接话（不要漏掉该回的）
+    const dt = Date.now() - t0;
+    if (err?.message?.includes('timeout')) {
+      // timeout → 保守策略：跳过（潜水模式不该主动，timeout 大概率是推理模型在瞎想）
+      logger.warn(`[should-reply-llm] ⏱ timeout ${dt}ms，默认 SKIP: "${msg.content.slice(0, 50)}"`);
+      return { reply: false, reason: `llm-timeout:${dt}ms` };
+    }
+    // LLM 其他错误 → 保守策略：接话（不要漏掉该回的）
     logger.warn(`[should-reply-llm] LLM 判定失败，默认接话: ${err?.message ?? err}`);
     return { reply: true, reason: `llm-error:${err?.message ?? 'unknown'}` };
   }
