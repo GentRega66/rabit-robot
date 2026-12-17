@@ -1,3 +1,7 @@
+/**
+ * StatsStore — 今日 @ 次数 / 回复条数（落盘）
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';

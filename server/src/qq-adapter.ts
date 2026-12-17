@@ -1,6 +1,20 @@
+/**
+ * QQAdapter — QQ 官方协议适配层（API v2）
+ */
+
 import { QQClient, EV } from './qq-client.js';
 import type { BotConfig, ChatImage, ChatMessage } from './types.js';
 import { logger } from './logger.js';
+import { contentKey } from './group-dedup.js';
+
+/**
+ * QQAdapter.send() 的可选参数。
+ * @param atUserId 被 @ 的用户 openid（群聊传 member_openid，频道传 user_openid）。
+ *   有值时走 markdown 消息类型（msg_type=2），QQ 客户端才会渲染 @ 标签并通知到对方。
+ */
+export interface SendOptions {
+  atUserId?: string;
+}
 
 /**
  * QQ 官方机器人协议适配层（API v2）
@@ -17,6 +31,13 @@ export interface QQAdapterEvents {
 export class QQAdapter {
   private client: QQClient | null = null;
   private listeners: QQAdapterEvents;
+  /**
+   * inbound 消息去重：QQ 协议对同一条群消息会发两个事件
+   * （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE），id 相同。
+   * 只在 id 维度做 10 秒窗口内一次性处理，避免 engine 收到两条相同消息。
+   */
+  private seenMsg = new Map<string, { t: number; atBot: boolean }>();
+  private static readonly INBOUND_DEDUP_MS = 10_000;
 
   constructor(
     private config: BotConfig,
@@ -172,29 +193,52 @@ export class QQAdapter {
   /**
    * 主动发消息
    * @param target 子频道 ID（频道消息）/ group_openid（QQ 群消息）
+   * @param opts  可选：带 @ 指定用户时传 { atUserId: '...' }
    * @returns 是否发送成功
    */
-  async send(target: string, content: string, replyMessageId?: string, msgSeq?: number): Promise<boolean> {
+  async send(
+    target: string,
+    content: string,
+    replyMessageId?: string,
+    msgSeq?: number,
+    opts?: SendOptions,
+  ): Promise<boolean> {
     if (!this.client) {
       logger.warn('尚未连接 QQ 网关，无法发送消息');
       return false;
     }
+    const hasAt = !!opts?.atUserId;
+    // @ 时转成 markdown：<qqbot-at-user id="..." /> 放在正文前面
+    const markdownContent = hasAt
+      ? `<qqbot-at-user id="${opts!.atUserId}" /> ${content}`
+      : content;
     try {
-      // 先按频道发 → 失败按群发
-      try {
-        await this.client.sendChannelMessage(target, content, replyMessageId);
-        logger.info(`[QQ] ✅ 发送成功（频道）target=${target.slice(0, 8)}…`);
-      } catch {
+      if (hasAt) {
+        // 带 @ → 只能用 markdown，先按频道发 → 失败按群发
         try {
-          await this.client.sendGroupMessage(target, content, replyMessageId, msgSeq);
-          logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
-        } catch (e: any) {
-          // 极端情况下序号仍冲突，换一个区间重试一次
-          if (replyMessageId && String(e?.message ?? '').includes('40054005')) {
-            logger.warn('[QQ] msg_seq 冲突，换序号重试');
-            await this.client.sendGroupMessage(target, content, replyMessageId, (msgSeq ?? 1) + 100);
-            logger.info(`[QQ] ✅ 重试发送成功（群）target=${target.slice(0, 8)}…`);
-          } else {
+          await this.client.sendChannelMarkdown(target, markdownContent, replyMessageId);
+          logger.info(`[QQ] ✅ 发送成功（频道+@）target=${target.slice(0, 8)}…`);
+        } catch {
+          await this.client.sendGroupMarkdown(target, markdownContent, replyMessageId, msgSeq);
+          logger.info(`[QQ] ✅ 发送成功（群+@）target=${target.slice(0, 8)}…`);
+        }
+      } else {
+        // 纯文本：保持原有"频道→群"降级链
+        try {
+          await this.client.sendChannelMessage(target, content, replyMessageId);
+          logger.info(`[QQ] ✅ 发送成功（频道）target=${target.slice(0, 8)}…`);
+        } catch {
+          try {
+            await this.client.sendGroupMessage(target, content, replyMessageId, msgSeq);
+            logger.info(`[QQ] ✅ 发送成功（群）target=${target.slice(0, 8)}…`);
+          } catch (e: any) {
+            // 40054005 = 同一个 msg_id 的这个 msg_seq 已经回复过。
+            // 说明这条消息此前已经成功发出去了（重复事件 / 重试 导致的二次处理），
+            // 此时换序号重发只会在群里再贴一条一模一样的话——直接当作已发送，不再重发。
+            if (replyMessageId && String(e?.message ?? '').includes('40054005')) {
+              logger.warn('[QQ] msg_seq 冲突（该消息已回复过），跳过重发以避免重复');
+              return true;
+            }
             throw e;
           }
         }
@@ -208,6 +252,9 @@ export class QQAdapter {
           '[QQ] 该群未开通「主动消息」权限：只能被动回复。分段消息和主动搭话都会失败，' +
             '可在 QQ 开放平台申请权限，或把 proactive.enabled 设为 false。',
         );
+      }
+      if (hasAt && (msg.includes('markdown') || msg.includes('msg_type'))) {
+        logger.warn('[QQ] 群聊 @ 用户失败：该群可能不支持 markdown 消息或机器人无权限。');
       }
       return false;
     }
@@ -225,17 +272,53 @@ export class QQAdapter {
       const userId = author.id ?? author.member_openid ?? raw.user_openid ?? raw.group_member_openid ?? '';
       const rawName = author.username ?? author.nickname ?? author.member_nick ?? '';
       const username = rawName || (userId ? `群友${userId.slice(-4)}` : '群友');
+      const content = this.cleanContent(raw.content ?? '', raw);
+      const msgId = String(raw?.id ?? raw?.message_id ?? '');
+
+      // inbound 消息去重：QQ 协议可能对同一条消息投递多个事件
+      // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE，或网关重连后的重复投递）。
+      //
+      // ⚠️ 不能用 raw.id 当去重键——QQ 群消息的 raw.id 会在不同消息之间复用
+      // （实测两条完全不同的消息拿到了同一个 id），用它去重会误杀正常消息。
+      // 这里改用「发送者 + 正文」做键：同一条消息无论投递几次，这两项都一致。
+      const evtName = raw?.t ?? '(unknown)';
+      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} from=${userId.slice(-6)} atBot=${atBot} evt=${evtName}`);
+      const dedupKey = userId && content ? `${userId}:${contentKey(content)}` : msgId;
+      if (dedupKey) {
+        const prev = this.seenMsg.get(dedupKey);
+        if (prev) {
+          const prevAtBot = prev.atBot;
+          // 已见过：只有「之前没 @ 现在 @」这个场景才升级重处理，其余跳过
+          if (prevAtBot && !atBot) {
+            logger.info(`[QQ] 🚫 同一条消息重复投递（已由 @事件 处理过），跳过`);
+            return;
+          }
+          if (!prevAtBot && !atBot) {
+            logger.info(`[QQ] 🚫 同一条消息重复投递，跳过`);
+            return;
+          }
+          // 剩下的是 prevAtBot=false && atBot=true → 升级处理（fall through）
+          logger.info(`[QQ] 🔄 同一条消息升级为 @事件 重处理`);
+        }
+        // 清理过期旧记录
+        const now = Date.now();
+        for (const [k, v] of this.seenMsg) {
+          if (now - v.t > QQAdapter.INBOUND_DEDUP_MS) this.seenMsg.delete(k);
+        }
+        // 同时存 timestamp（过期清理用）和 atBot 标志（升级判断用）
+        this.seenMsg.set(dedupKey, { t: now, atBot });
+      }
 
       const isDm = kind === 'dm';
       const msg: ChatMessage = {
-        id: raw.id ?? raw.msg_id ?? '',
+        id: msgId,
         guildId: raw.guild_id ?? '',
         // 私聊没有 channel_id，用对方 openid 当目标/会话键，发送时也用它
         channelId: isDm ? userId : (raw.channel_id ?? ''),
         groupOpenid: raw.group_openid ?? '',
         userId,
         username,
-        content: this.cleanContent(raw.content ?? '', raw),
+        content,
         images: this.extractImages(raw),
         timestamp: raw.timestamp ? new Date(raw.timestamp).getTime() : Date.now(),
         atBot,

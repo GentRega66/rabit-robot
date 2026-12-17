@@ -174,6 +174,41 @@ export class QQClient {
   }
 
   /**
+   * 发群聊 markdown 消息。QQ 官方 markdown 支持嵌入：
+   *   @用户：<qqbot-at-user id="..." />（id 填群内 member_openid）
+   *   @全部：<qqbot-at-everyone />（机器人需为管理员，每天每群限 1 次）
+   * 消息类型 msg_type=2，body 用 markdown.content 字段。
+   */
+  async sendGroupMarkdown(
+    groupOpenId: string,
+    markdownContent: string,
+    replyMessageId?: string,
+    msgSeq?: number,
+  ) {
+    const body: Record<string, unknown> = {
+      msg_type: 2,
+      markdown: { content: markdownContent },
+    };
+    if (replyMessageId) {
+      body.msg_id = replyMessageId;
+      body.msg_seq = msgSeq ?? 1;
+    }
+    return this.post(`/v2/groups/${groupOpenId}/messages`, body);
+  }
+
+  /** 发频道 markdown 消息（频道 @ 用 user_openid） */
+  async sendChannelMarkdown(channelId: string, markdownContent: string, replyMessageId?: string) {
+    const body: Record<string, unknown> = {
+      msg_type: 2,
+      markdown: { content: markdownContent },
+    };
+    if (replyMessageId) {
+      body.message_reference = { message_id: replyMessageId, ignore_get_message_error: true };
+    }
+    return this.post(`/v2/channels/${channelId}/messages`, body);
+  }
+
+  /**
    * 获取群成员列表（GET /v2/groups/{group_openid}/members）。
    * 需在 QQ 开放平台申请「获取群成员信息」权限，未开通会返回 401/403。
    * 返回规范化后的 [{ id, name }]，过滤掉机器人。

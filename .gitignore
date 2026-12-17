@@ -27,6 +27,10 @@ server/data/
 *.log
 logs/
 
+# ===== 本地测试套件与测试文档（不提交）=====
+test-suite/
+test-docs/
+
 # ===== OS =====
 .DS_Store
 Thumbs.db

@@ -1,3 +1,7 @@
+/**
+ * 知识库 AI 工具 — 自然语言写草稿 / 文件导入
+ */
+
 import { logger } from './logger.js';
 import type { KbDocInput } from './knowledge.js';
 

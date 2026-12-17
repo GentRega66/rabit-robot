@@ -1,3 +1,7 @@
+/**
+ * ReplyGate — 群聊接话闸门（关键词 / 概率 / 模型拍板）
+ */
+
 import type { ChatMessage, Persona, LLMProvider, TranscriptLine, ReplyConfig } from './types.js';
 import { chat } from './llm-provider.js';
 import { logger } from './logger.js';
@@ -55,12 +59,26 @@ export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona
   if (gate.mode === 'active') return { action: 'decide', reason: 'mode:active' };
 
   let p = Math.min(1, Math.max(0, gate.probability ?? 0));
-  // 外向性高的人格在潜水模式下也更愿意搭话（最多 ×1.5），内向的更安静（最低 ×0.6）
-  const ext = persona?.traits?.extroversion;
+
+  // 外向性从两个可能的路径读：Persona 接口有 traits.extroversion，
+  // PersonaContext（engine 传进来的）直接在顶层有 extroversion。
+  // 之前只读 traits.extroversion，导致 PersonaContext 场景下读不到 → factor 不应用，
+  // probability 永远是配置的原值（0.02）。读对之后，内向人格（ext<5）会进一步压低概率。
+  const ext = (persona as any)?.traits?.extroversion ?? (persona as any)?.extroversion;
+  let factor = 1;
   if (typeof ext === 'number') {
-    const factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
+    // factor: ext=1 时 0.6（最安静），ext=10 时 1.75（最活泼，封顶 1.5）
+    factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
     p = Math.min(1, p * factor);
   }
+
+  // 闸门决策轨迹：debug 级别，只在 verbose 时输出完整参数
+  const finalP = p;
+  logger.debug(
+    `[replyGate] mode=${gate.mode} p_raw=${(gate.probability ?? 0).toFixed(3)} ` +
+    `ext=${ext ?? 'N/A'} factor=${factor.toFixed(3)} p_final=${finalP.toFixed(4)}`,
+  );
+
   if (Math.random() < p) return { action: 'decide', reason: `lottery:${p.toFixed(2)}` };
   return { action: 'skip', reason: `lottery-miss:${p.toFixed(2)}` };
 }
@@ -173,17 +191,23 @@ export async function shouldReplyLLM(
     },
   ];
 
-  // --- 3. 调 LLM，只出 1 token ---
+  // --- 3. 调 LLM，只出 1 token（带 timeout 防卡推理模型）---
   const t0 = Date.now();
+  const DECIDE_TIMEOUT_MS = 15_000; // 判定只需要 1 token，15s 足够了
   try {
-    const raw = await chat(provider, {
-      model: modelId,
-      messages,
-      // 推理模型会先花 token 思考：4 个 token 会被思考吃光导致正文为空，这里给足
-      max_tokens: reasoningEffort ? 256 : 4,
-      temperature: 0.1,     // 判定要稳定，不要随机
-      reasoning_effort: reasoningEffort || undefined,
-    });
+    const raw = await Promise.race([
+      chat(provider, {
+        model: modelId,
+        messages,
+        // 推理模型会先花 token 思考：4 个 token 会被思考吃光导致正文为空，这里给足
+        max_tokens: reasoningEffort ? 256 : 4,
+        temperature: 0.1,     // 判定要稳定，不要随机
+        reasoning_effort: reasoningEffort || undefined,
+      }),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error(`timeout after ${DECIDE_TIMEOUT_MS}ms`)), DECIDE_TIMEOUT_MS),
+      ),
+    ]);
     const dt = Date.now() - t0;
 
     const decision = raw.trim().toUpperCase();
@@ -193,7 +217,13 @@ export async function shouldReplyLLM(
     logger.info(`[should-reply-llm] ${isReply ? '✅ REPLY' : '❌ SKIP'} ${reason}: "${msg.content.slice(0, 50)}"`);
     return { reply: isReply, reason };
   } catch (err: any) {
-    // LLM 判定失败 → 保守策略：接话（不要漏掉该回的）
+    const dt = Date.now() - t0;
+    if (err?.message?.includes('timeout')) {
+      // timeout → 保守策略：跳过（潜水模式不该主动，timeout 大概率是推理模型在瞎想）
+      logger.warn(`[should-reply-llm] ⏱ timeout ${dt}ms，默认 SKIP: "${msg.content.slice(0, 50)}"`);
+      return { reply: false, reason: `llm-timeout:${dt}ms` };
+    }
+    // LLM 其他错误 → 保守策略：接话（不要漏掉该回的）
     logger.warn(`[should-reply-llm] LLM 判定失败，默认接话: ${err?.message ?? err}`);
     return { reply: true, reason: `llm-error:${err?.message ?? 'unknown'}` };
   }

@@ -1,3 +1,7 @@
+/**
+ * LLM Chat Adapter — 本地 / DSH 双通道
+ */
+
 import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, HandleOptions, LLMProvider, TranscriptLine } from './types.js';
 import { sessionKeyOf } from './types.js';
 import { getActiveProvider } from './config.js';
@@ -406,6 +410,13 @@ ${lines}`;
 
 /** 去掉模型残留的 Markdown 结构和自曝 AI 身份的话；默认压短到两句/80 字，emergent 模式放宽到 200 字 */
 export function sanitizeReply(text: string, opts?: { maxChars?: number; maxSentences?: number }): string {
+  // 模型偶尔会把工具调用协议当成正文输出（实测出现过畸形形态：
+  // `<tool<tool_call>_call>search_memory<arg_key>query</arg_key><arg_value>...</arg_value></tool_call>`）。
+  // 这段内容对用户毫无意义且格式混乱，整段丢弃，返回空串让上层跳过发送。
+  if (/(?:<\/?(?:tool_call|tool_call|arg_key|arg_value|function_call)\b|search_memory\b|get_weather\b|get_time\b)/i.test(text)) {
+    return '';
+  }
+
   let t = text
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/^#{1,6}\s*/gm, '')

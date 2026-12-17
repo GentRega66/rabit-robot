@@ -1,6 +1,11 @@
+/**
+ * ReminderService — 聊天里建提醒，到点主动发到群里或私聊
+ */
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
+import { tryAcquire } from './group-dedup.js';
 import { logger } from './logger.js';
 import type { ToolSpec } from './llm-provider.js';
 
@@ -191,6 +196,21 @@ export class ReminderService {
     const nextRunAt = nextOccurrence(input.time, repeat, input.date, now);
     if (!nextRunAt) throw new Error(repeat === 'once' ? '这个时间已经过去了' : '无法计算下次触发时间');
 
+    // 去重：同一个群 + 同一时刻 + 同一条内容 已有启用的提醒时，直接复用，不再新建。
+    // 否则模型在聊天里被反复要求「提醒我打卡」会重复创建多条，到点一起刷屏。
+    const dup = this.items.find(
+      (x) =>
+        x.enabled &&
+        x.target === input.target &&
+        x.time === input.time &&
+        x.repeat === repeat &&
+        x.content.replace(/\s+/g, '') === content.replace(/\s+/g, ''),
+    );
+    if (dup) {
+      logger.info(`[reminders] 重复提醒已存在，跳过新建：「${content}」${input.time}`);
+      return dup;
+    }
+
     const r: Reminder = {
       id: `rm_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       sessionKey: input.sessionKey ?? input.target,
@@ -270,7 +290,20 @@ export class ReminderService {
     try {
       const now = Date.now();
       const due = this.items.filter((r) => r.enabled && !r.blocked && r.nextRunAt <= now);
-      for (const r of due) await this.fire(r, now);
+      // 同群 + 同一时刻只发一条：提醒配置里如果同一件事被存了多条（历史重复创建），
+      // 到点会一次性刷出好几条消息。这里按「群 + 时间点」去重，只让第一条真正发送，
+      // 其余的直接推进到下一次，避免刷屏。
+      const seenSlots = new Set<string>();
+      for (const r of due) {
+        const slot = `${r.target}:${r.time}`;
+        if (seenSlots.has(slot)) {
+          logger.info(`[reminders] 同群同时刻重复提醒，跳过「${r.content}」`);
+          this.advance(r, new Date(now));
+          continue;
+        }
+        seenSlots.add(slot);
+        await this.fire(r, now);
+      }
       if (due.length) this.persist();
     } catch (e) {
       logger.error('[reminders] tick 失败', e);
@@ -287,6 +320,17 @@ export class ReminderService {
       return;
     }
     if (!this.deps) return;
+
+    // 跨 engine 去重：两个机器人如果在同一个群各配了同一时刻的提醒，
+    // 只让最先触发的那一个发出去。
+    // ⚠️ 不能用 r.id 当 key —— 两个 bot 的 reminder id 完全不同，永远撞不上；
+    // 用「时间点 + 日期」做 key，同一时刻全局只允许一条提醒发出。
+    const dayKey = new Date(now).toISOString().slice(0, 10);
+    if (!tryAcquire('reminder', `${r.time}:${dayKey}`, 30_000)) {
+      logger.info(`[reminders] 去重跳过（另一个机器人刚发过同时间提醒）「${r.content}」`);
+      this.advance(r, new Date(now));
+      return;
+    }
 
     let text = '';
     try {

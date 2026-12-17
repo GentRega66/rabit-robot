@@ -1,3 +1,7 @@
+/**
+ * Express API 入口 + HTTP Server 生命周期 + WebSocket /ws
+ */
+
 import express from 'express';
 import multer from 'multer';
 import cors from 'cors';
@@ -57,6 +61,9 @@ function maskKey(key: string): string {
   return key.slice(0, 3) + '●'.repeat(Math.max(0, key.length - 6)) + key.slice(-3);
 }
 
+// ╔══════════════════════════════════════════════════════╗
+// ║ ① 配置 / TTS / Provider / DSH 测试                  ║
+// ╚══════════════════════════════════════════════════════╝
 app.get('/api/config', (_req, res) => {
   // 返回完整 config（含真实 apiKey），前端自己做脱敏显示
   res.json(config);
@@ -275,6 +282,9 @@ app.post('/api/test-dsh', async (req, res) => {
   }
 });
 
+// ╔══════════════════════════════════════════════════════╗
+// ║ ② 系统状态（日志 / 统计 / Token 用量）                      ║
+// ╚══════════════════════════════════════════════════════╝
 app.get('/api/logs', (_req, res) => {
   res.json(logger.getHistory());
 });
@@ -291,7 +301,11 @@ app.get('/api/usage', (req, res) => {
   res.json(usageReport(range));
 });
 
-// ---------- 多机器人管理 ----------
+
+// ╔══════════════════════════════════════════════════════╗
+// ║ ③ 多机器人管理（列表 / 创建 / 启停 / 删除）                     ║
+// ╚══════════════════════════════════════════════════════╝
+
 app.get('/api/bot-info', (_req, res) => {
   res.json({
     botId: BOT_ID,
@@ -356,6 +370,9 @@ app.delete('/api/bots/:id', async (req, res) => {
   }
 });
 
+// ╔══════════════════════════════════════════════════════╗
+// ║ ④ 人格编译 / AI 解析 / 重启                             ║
+// ╚══════════════════════════════════════════════════════╝
 app.post('/api/compile-persona', (req, res) => {
   try {
     // 请求体可以是 Persona（structured）或 EmergentPersona（emergent）
@@ -557,6 +574,9 @@ function scanPluginDir(dir: string, folderIndexes: string[], fileExts: string[])
   return ids.sort();
 }
 
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑤ 插件 & DSH 工具                                   ║
+// ╚══════════════════════════════════════════════════════╝
 app.get('/api/plugins', (_req, res) => {
   res.json({
     enable: config.plugins.enable,
@@ -607,6 +627,9 @@ app.get('/api/dsh-tools', (_req, res) => {
   res.json(engine.dshToolStatus());
 });
 
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑥ 群聊管理（成员同步 / 暂停 / 黑话 / 群印象 / 别名）               ║
+// ╚══════════════════════════════════════════════════════╝
 app.get('/api/groups', (_req, res) => {
   res.json(engine.groupStore.list());
 });
@@ -712,7 +735,69 @@ app.post('/api/groups/:guildId/pending-aliases/ignore', (req, res) => {
   res.json({ ok: true, data: p });
 });
 
-// ---------- 内心生活：日记 / 自我进化 / 核心记忆 ----------
+// ---------- 内心生活：日记 / 自我进化 / 核心记忆 / 情绪状态 ----------
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑦ 内心活动（情绪 / 日记 / 进化 / 记忆库 / Mem0）               ║
+// ╚══════════════════════════════════════════════════════╝
+app.get('/api/inner/mood', (_req, res) => {
+  if (!engine.mood.enabled) {
+    return res.json({ enabled: false, sessions: [] });
+  }
+  const sessions = engine.mood.list().map((s) => {
+    const profile = engine.groupStore.get(s.key);
+    const nicknames = profile?.nicknames ?? {};
+    const affinity = Object.entries(s.state.affinity).map(([uid, value]) => ({
+      uid,
+      nickname: nicknames[uid] ?? uid.slice(-8),
+      value,
+    }));
+    const isDm = s.key.startsWith('dm:');
+    const sessionName = profile?.name
+      ?? (isDm ? `私聊 ${s.key.replace('dm:', '').slice(0, 8)}`
+               : `群聊 ${s.key.replace('group:', '').slice(0, 8)}`);
+    return {
+      ...s,
+      sessionName,
+      sessionType: isDm ? 'dm' : 'group',
+      affinity,
+    };
+  });
+  res.json({ enabled: true, sessions });
+});
+
+app.post('/api/inner/mood', (req, res) => {
+  // body: { key, joy?, stress?, fatigue?, affinity?: { uid: number } }
+  const { key, ...patch } = req.body ?? {};
+  if (!key || typeof key !== 'string') {
+    return res.status(400).json({ error: '缺少 key' });
+  }
+  if (!engine.mood.enabled) {
+    return res.status(400).json({ error: '情绪状态机未启用' });
+  }
+  const profile = engine.groupStore.get(key);
+  const nicknames = profile?.nicknames ?? {};
+  const state = engine.mood.set(key, patch);
+  const affinity = Object.entries(state.affinity).map(([uid, value]) => ({
+    uid, nickname: nicknames[uid] ?? uid.slice(-8), value,
+  }));
+  const isDm = key.startsWith('dm:');
+  const sessionName = profile?.name
+    ?? (isDm ? `私聊 ${key.replace('dm:', '').slice(0, 8)}`
+             : `群聊 ${key.replace('group:', '').slice(0, 8)}`);
+  res.json({
+    key, sessionName, sessionType: isDm ? 'dm' : 'group',
+    state, mode: engine.mood.mode(key), affinity,
+  });
+});
+
+app.post('/api/inner/mood/reset', (req, res) => {
+  const { key } = req.body ?? {};
+  if (!key) return res.status(400).json({ error: '缺少 key' });
+  if (!engine.mood.enabled) return res.status(400).json({ error: '情绪状态机未启用' });
+  const state = engine.mood.reset(key);
+  res.json({ ok: true, key, state });
+});
+
 app.get('/api/inner/diary', (req, res) => {
   res.json(engine.diary.list(Number(req.query.limit) || 10000));
 });
@@ -811,7 +896,9 @@ app.delete('/api/mem0', async (req, res) => {
   res.json({ ok });
 });
 
-// ---------- Embedding 模型 ----------
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑧ 知识库（Embedding 测试 / 文档 CRUD / 搜索 / 标签 / import）║
+// ╚══════════════════════════════════════════════════════╝
 app.post('/api/embedders/test', async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -1020,6 +1107,9 @@ app.post('/api/kb/import-file', upload.single('file'), async (req, res) => {
 });
 
 // ---------- 定时提醒 ----------
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑨ 提醒 & Git 同步                                   ║
+// ╚══════════════════════════════════════════════════════╝
 app.get('/api/reminders', (_req, res) => {
   res.json(engine.reminders.list());
 });
@@ -1175,6 +1265,10 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   process.exit(1);
 });
 
+
+// ╔══════════════════════════════════════════════════════╗
+// ║ ⑩ HTTP Server / WebSocket / 生命周期                ║
+// ╚══════════════════════════════════════════════════════╝
 server.listen(config.server.port, config.server.host, async () => {
   logger.info(`[api] REST + WS listening on http://${config.server.host}:${config.server.port}`);
 

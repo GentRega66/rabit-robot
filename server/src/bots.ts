@@ -303,7 +303,7 @@ export async function createBot(input: CreateBotInput): Promise<CreateBotResult>
   };
 
   // 同步过来的人格必须改用新机器人自己的名字，
-  // 否则它会自称是原机器人（例如新机器人「大肥鱼」自称「爱弥斯」）
+  // 否则它会自称是原机器人（例如新子进程机器人自称主进程的名字）
   if (out.persona && typeof out.persona === 'object') out.persona.name = name;
 
   fs.mkdirSync(dataAbs, { recursive: true });
@@ -354,10 +354,6 @@ export async function startBot(id: string): Promise<boolean> {
   const script = path.join(APP_ROOT, 'server', 'dist', 'index.js');
   if (!fs.existsSync(script)) throw new Error('未找到 server/dist/index.js，请先构建');
 
-  const logDir = path.join(abs(entry.dataDir), 'logs');
-  fs.mkdirSync(logDir, { recursive: true });
-  const logFd = fs.openSync(path.join(logDir, 'bot.log'), 'a');
-
   const child = spawn(process.execPath, [script], {
     cwd: path.join(APP_ROOT, 'server'),
     env: {
@@ -367,10 +363,15 @@ export async function startBot(id: string): Promise<boolean> {
       RABBIT_PORT: String(entry.port),
       RABBIT_BOT_ID: entry.id,
       RABBIT_OPEN_BROWSER: '0',
+      // ⚠️ 关键：共享 dedup 目录 —— 让子进程和父进程用同一个 group-dedup.json！
+      // Docker 里父进程 cwd 是 /app，dedup 文件在 /app/data/group-dedup.json
+      // 显式传下去确保子进程也用这个
+      RABBIT_SHARED_DEDUP_DIR: process.env.RABBIT_SHARED_DEDUP_DIR
+        ?? path.resolve(process.cwd(), 'data'),
     },
-    stdio: ['ignore', logFd, logFd],
+    // 直接继承父进程 stdout(1)/stderr(2) → docker logs 实时可见
+    stdio: ['ignore', 1, 2],
   });
-  fs.closeSync(logFd);
   children.set(id, child);
 
   child.on('exit', (code) => {

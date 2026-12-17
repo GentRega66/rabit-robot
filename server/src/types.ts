@@ -338,7 +338,35 @@ export interface Mem0Config {
 // ================== 情绪 & 主动搭话 ==================
 export interface MoodConfig {
   /** 是否启用情绪状态机 */
-  enabled: boolean;
+  enabled?: boolean;
+  /** 每次 apply 的增量系数 */
+  deltas?: {
+    joyPos?: number;
+    joyNeg?: number;
+    joyNeu?: number;
+    stressPos?: number;
+    stressNeg?: number;
+    fatigueNeg?: number;       // NEG 消息涨疲惫
+    fatigueActivity?: number;   // 活跃观察计数每次涨
+    fatiguePosRelax?: number;  // POS 消息反而让疲惫微降
+    affinityDelta?: number;
+  };
+  /** 长时间不说话向基线收敛的半衰期（小时），默认 4 */
+  halfLifeHours?: number;
+  /** 基线（回落到的位置） */
+  baseline?: { joy?: number; stress?: number; fatigue?: number; affinity?: number };
+  /** 夜间时段，数组内每个元素是 [startHour, endHour]，支持跨午夜如 [[22,6]] */
+  nightHours?: Array<[number, number]> | number[][];
+  /** 档位阈值 */
+  thresholds?: {
+    fatigueSleepy?: number;      // 困倦档门槛
+    stressAngry?: number;        // 生气档门槛（高压力）
+    stressAffinityAngry?: number; // 生气档门槛（对人）
+    affinityAngryFloor?: number;  // 对人好感低于这个才触发生气档
+    joyLow?: number;             // 低落档上限
+    joyCheerful?: number;        // 撒娇档下限
+    affinityCheerful?: number;   // 撒娇档好感门槛
+  };
 }
 
 export interface ProactiveConfig {

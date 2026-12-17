@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { api, type EvolutionNote, type CoreMemory } from '../api';
+import { api, type EvolutionNote, type CoreMemory, type MoodReport } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
 
-type Tab = 'evolution' | 'memory';
+type Tab = 'mood' | 'evolution' | 'memory';
 
 const TABS: { id: Tab; label: string; icon: IconName; hint: string }[] = [
+  { id: 'mood', label: '情绪状态', icon: 'heart', hint: '心情 / 压力 / 疲惫 / 对人的好感' },
   { id: 'evolution', label: '自我进化', icon: 'sparkles', hint: '草稿箱，需要你批准才生效' },
   { id: 'memory', label: '核心记忆', icon: 'memories', hint: '一句话钩子，细节去翻日记' },
 ];
@@ -12,21 +13,210 @@ const TABS: { id: Tab; label: string; icon: IconName; hint: string }[] = [
 const fmt = (ts: number) =>
   new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 
+function Bar({
+  label, value, color, onChange,
+}: {
+  label: string;
+  value: number;
+  color: string;
+  onChange?: (v: number) => void;
+}) {
+  const liveValue = Math.round(value);
+  return (
+    <div>
+      <div className="flex items-center justify-between text-xs text-ink-800/60 mb-1">
+        <span>{label}</span>
+        <span className="tabular-nums">{liveValue}</span>
+      </div>
+      <div className="h-2 rounded-full bg-white/70 overflow-hidden">
+        <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${Math.max(0, Math.min(100, liveValue))}%` }} />
+      </div>
+      {onChange && (
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={liveValue}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="w-full mt-1 accent-sakura-500 cursor-pointer"
+        />
+      )}
+    </div>
+  );
+}
+
+function moodModeColor(kind: MoodReport['sessions'][number]['mode']['kind']): string {
+  switch (kind) {
+    case '生气': return 'bg-red-400/90 text-white';
+    case '低落': return 'bg-slate-400/90 text-white';
+    case '困倦': return 'bg-indigo-300/90 text-white';
+    case '撒娇': return 'bg-pink-400/90 text-white';
+    default: return 'bg-sky2-400/80 text-white';
+  }
+}
+
+function SessionListItem({
+  s, active, onSelect,
+}: {
+  s: MoodReport['sessions'][number];
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const lastSeen = new Date(s.state.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const tip = s.sessionType === 'dm' ? '私聊' : '群聊';
+  const affinityCount = s.affinity?.length ?? Object.keys(s.state.affinity).length;
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={`w-full text-left rounded-2xl px-3 py-2.5 border transition ${
+        active
+          ? 'bg-gradient-to-r from-sakura-100 to-sky2-100 border-sakura-400/60 shadow-soft'
+          : 'bg-white/60 border-sakura-300/30 hover:bg-white hover:border-sakura-300/60'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-semibold text-ink-900 truncate flex-1">{s.sessionName}</span>
+        <span className={`text-[10px] shrink-0 px-2 py-0.5 rounded-full font-medium ${active ? 'bg-white/80' : moodModeColor(s.mode.kind)}`}>
+          {s.mode.kind}
+        </span>
+      </div>
+      <div className="flex items-center gap-2 mt-1 text-[10px] text-ink-800/45">
+        <span className="shrink-0">{tip}</span>
+        <span className="flex-1 truncate text-ink-800/35">· {lastSeen}</span>
+        <span className="shrink-0">❤{affinityCount}</span>
+      </div>
+      <div className="mt-2 h-1 rounded-full bg-white/70 overflow-hidden">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-sakura-400 to-sky2-400 transition-all"
+          style={{ width: `${Math.max(0, Math.min(100, s.state.joy))}%` }}
+        />
+      </div>
+    </button>
+  );
+}
+
+function SessionDetail({
+  s, onChange, onReset,
+}: {
+  s: MoodReport['sessions'][number];
+  onChange: (patch: Partial<{ joy: number; stress: number; fatigue: number }>) => void;
+  onReset: () => void;
+}) {
+  const lastSeen = new Date(s.state.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const affinityEntries = s.affinity ?? Object.entries(s.state.affinity).map(([uid, value]) => ({
+    uid, nickname: uid.slice(-8), value,
+  }));
+  const affinityCount = affinityEntries.length;
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [local, setLocal] = useState({
+    joy: Math.round(s.state.joy),
+    stress: Math.round(s.state.stress),
+    fatigue: Math.round(s.state.fatigue),
+  });
+
+  useEffect(() => {
+    setLocal({
+      joy: Math.round(s.state.joy),
+      stress: Math.round(s.state.stress),
+      fatigue: Math.round(s.state.fatigue),
+    });
+    setDirty(false);
+  }, [s.key]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    setSaving(true);
+    const t = setTimeout(() => {
+      onChange(local);
+      setSaving(false);
+      setDirty(false);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [local, dirty]);
+
+  const setField = (field: keyof typeof local, v: number) => {
+    setLocal((prev) => ({ ...prev, [field]: v }));
+    setDirty(true);
+  };
+
+  return (
+    <div className="rounded-3xl bg-white/70 border border-sakura-300/40 p-6 space-y-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-cream-200 text-ink-800/60">{s.sessionType === 'dm' ? '私聊' : '群聊'}</span>
+            <div className="text-base font-bold text-ink-900">{s.sessionName}</div>
+            {saving && <span className="text-[10px] text-sky2-500 animate-pulse">保存中…</span>}
+          </div>
+          <div className="text-[11px] text-ink-800/40 mt-1.5">
+            key <code className="bg-white/70 px-1 rounded font-mono">{s.key.slice(0, 16)}…</code>
+            · 最后更新 {lastSeen}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={onReset} className="text-[11px] px-3 py-1.5 rounded-full bg-cream-100 hover:bg-cream-200 border border-sakura-300/30 text-ink-800/70 transition">
+            重置到基线
+          </button>
+          <span className={`px-4 py-1.5 rounded-full text-xs font-medium ${moodModeColor(s.mode.kind)}`}>
+            {s.mode.kind}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-4">
+        <Bar label="心情" value={local.joy} color="bg-gradient-to-r from-sakura-400 to-sky2-400" onChange={(v) => setField('joy', v)} />
+        <Bar label="压力" value={local.stress} color="bg-gradient-to-r from-amber-300 to-orange-400" onChange={(v) => setField('stress', v)} />
+        <Bar label="疲惫" value={local.fatigue} color="bg-gradient-to-r from-indigo-300 to-indigo-500" onChange={(v) => setField('fatigue', v)} />
+      </div>
+
+      {s.mode.hint && (
+        <div className="text-xs text-ink-800/60 italic bg-cream-100/60 rounded-xl px-3 py-2 border border-sakura-300/30">
+          💭 {s.mode.hint}
+        </div>
+      )}
+
+      {affinityCount > 0 && (
+        <div className="space-y-2">
+          <div className="text-xs text-ink-800/50 font-medium">对人好感 ({affinityCount})</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {affinityEntries.map((e) => (
+              <div key={e.uid} className="flex items-center gap-2 bg-white/50 rounded-xl px-2 py-1.5">
+                <span className="text-[11px] text-ink-900 font-medium shrink-0 max-w-[7rem] truncate" title={e.uid}>{e.nickname}</span>
+                <div className="flex-1 h-1.5 rounded-full bg-cream-200 overflow-hidden">
+                  <div className="h-full rounded-full bg-gradient-to-r from-sakura-300 to-sakura-500" style={{ width: `${Math.max(0, Math.min(100, e.value))}%` }} />
+                </div>
+                <span className="text-[10px] text-ink-800/50 tabular-nums shrink-0">{Math.round(e.value)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Inner() {
-  const [tab, setTab] = useState<Tab>('evolution');
+  const [tab, setTab] = useState<Tab>('mood');
   const [evolution, setEvolution] = useState<EvolutionNote[]>([]);
   const [memories, setMemories] = useState<CoreMemory[]>([]);
+  const [mood, setMood] = useState<MoodReport | null>(null);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState('');
   const [pendingDelete, setPendingDelete] = useState('');
+  const [moodSelected, setMoodSelected] = useState<string>('');
+  const [moodQuery, setMoodQuery] = useState('');
 
   const load = async () => {
     setErr('');
     try {
       if (tab === 'evolution') {
         setEvolution(await api<EvolutionNote[]>('/api/inner/evolution'));
-      } else {
+      } else if (tab === 'memory') {
         setMemories(await api<CoreMemory[]>('/api/inner/memories'));
+      } else {
+        setMood(await api<MoodReport>('/api/inner/mood'));
       }
     } catch (e: any) {
       setErr(e?.message ?? '加载失败');
@@ -115,6 +305,87 @@ export default function Inner() {
       </div>
 
       {err && <div className="mb-4 text-xs text-red-500">⚠ {err}</div>}
+
+      {tab === 'mood' && (
+        <div className="space-y-4">
+          {!mood?.enabled && (
+            <div className="rounded-2xl bg-cream-100/60 border border-sakura-300/40 p-5 text-center text-sm text-ink-800/60">
+              情绪状态机未启用。在 Config → 人格 Tab 或 engine 配置里把 <code className="bg-white/70 px-1 rounded">mood.enabled</code> 设为 true。
+            </div>
+          )}
+          {mood?.enabled && mood.sessions.length === 0 && (
+            <Empty text="还没有会话状态。跟她多聊两句就会自动生成～" />
+          )}
+          {mood?.enabled && mood.sessions.length > 0 && (() => {
+            const filtered = mood.sessions.filter((s) => {
+              if (!moodQuery.trim()) return true;
+              const q = moodQuery.trim().toLowerCase();
+              if (s.sessionName.toLowerCase().includes(q)) return true;
+              if (s.mode.kind.includes(q)) return true;
+              return false;
+            });
+            const selected = moodSelected
+              ? mood.sessions.find((s) => s.key === moodSelected) ?? filtered[0]
+              : filtered[0];
+            return (
+              <div className="grid gap-4 md:grid-cols-[18rem_1fr]">
+                <div className="space-y-2">
+                  <input
+                    className="input w-full"
+                    placeholder="搜索群名 / 情绪档位…"
+                    value={moodQuery}
+                    onChange={(e) => setMoodQuery(e.target.value)}
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-ink-800/40 px-1">
+                    <span>共 {filtered.length} / {mood.sessions.length} 个会话</span>
+                  </div>
+                  <div className="max-h-[32rem] overflow-auto pr-1 space-y-2">
+                    {filtered.length === 0 && (
+                      <div className="text-center text-xs text-ink-800/40 py-6">没有匹配的会话</div>
+                    )}
+                    {filtered.map((s) => (
+                      <SessionListItem
+                        key={s.key}
+                        s={s}
+                        active={selected?.key === s.key}
+                        onSelect={() => setMoodSelected(s.key)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                {selected ? (
+                  <SessionDetail
+                    s={selected}
+                    onChange={async (patch) => {
+                      try {
+                        await api(`/api/inner/mood`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ key: selected.key, ...patch }),
+                        });
+                      } catch {}
+                    }}
+                    onReset={async () => {
+                      try {
+                        await api('/api/inner/mood/reset', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ key: selected.key }),
+                        });
+                        await load();
+                      } catch {}
+                    }}
+                  />
+                ) : (
+                  <div className="rounded-3xl border border-dashed border-sakura-300/50 bg-white/40 p-10 text-center text-sm text-ink-800/50">
+                    从左边选一个会话看详情～
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {tab === 'evolution' && (
         <div className="space-y-4">
