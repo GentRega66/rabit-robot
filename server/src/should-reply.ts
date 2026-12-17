@@ -65,11 +65,19 @@ export function replyGate(msg: ChatMessage, gate: ReplyConfig, persona?: Persona
   // 之前只读 traits.extroversion，导致 PersonaContext 场景下读不到 → factor 不应用，
   // probability 永远是配置的原值（0.02）。读对之后，内向人格（ext<5）会进一步压低概率。
   const ext = (persona as any)?.traits?.extroversion ?? (persona as any)?.extroversion;
+  let factor = 1;
   if (typeof ext === 'number') {
     // factor: ext=1 时 0.6（最安静），ext=10 时 1.75（最活泼，封顶 1.5）
-    const factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
+    factor = Math.min(1.5, Math.max(0.6, 0.5 + ext * 0.125));
     p = Math.min(1, p * factor);
   }
+
+  // 闸门决策轨迹：debug 级别，只在 verbose 时输出完整参数
+  const finalP = p;
+  logger.debug(
+    `[replyGate] mode=${gate.mode} p_raw=${(gate.probability ?? 0).toFixed(3)} ` +
+    `ext=${ext ?? 'N/A'} factor=${factor.toFixed(3)} p_final=${finalP.toFixed(4)}`,
+  );
 
   if (Math.random() < p) return { action: 'decide', reason: `lottery:${p.toFixed(2)}` };
   return { action: 'skip', reason: `lottery-miss:${p.toFixed(2)}` };
