@@ -1,11 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  App,
+  Button,
+  Card,
+  Empty,
+  List,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  ApiOutlined,
+  DashboardOutlined,
+  FileTextOutlined,
+  ReloadOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import { api, type LogEntry, type BotConfig } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+import { SAKURA_ACCENT } from '../theme';
+
+const { Title, Text } = Typography;
 
 interface Props { ws: WebSocket | null }
 
 export default function Dashboard({ ws }: Props) {
+  const { message, modal } = App.useApp();
+  const navigate = useNavigate();
   const [config, setConfig] = useState<BotConfig | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [stats, setStats] = useState({ atMessages: 0, replies: 0 });
@@ -38,151 +61,250 @@ export default function Dashboard({ ws }: Props) {
     return () => ws.removeEventListener('message', onMsg);
   }, [ws]);
 
-  const restart = async () => {
-    if (!confirm('确定要重启机器人吗？')) return;
-    try {
-      await api('/api/restart', { method: 'POST' });
-      alert('✨ 重启完成');
-    } catch (e: any) {
-      alert('重启失败: ' + e.message);
-    }
+  const restart = () => {
+    modal.confirm({
+      title: '确定要重启机器人吗？',
+      onOk: async () => {
+        try {
+          await api('/api/restart', { method: 'POST' });
+          message.success('✨ 重启完成');
+        } catch (e: any) {
+          message.error('重启失败：' + e.message);
+        }
+      },
+    });
   };
 
   const modeLabel = config?.mode === 'dsh' ? 'DSH 转发模式' : '本地 LLM 模式';
-  const modeColor = config?.mode === 'dsh' ? 'from-sky2-400 to-sky2-600' : 'from-sakura-400 to-sakura-500';
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-          <Icon name="gauge" />
-          仪表盘
-        </h2>
-        <p className="text-sm text-ink-800/60">一眼看完运行状态</p>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <PageHeader
+        title="仪表盘"
+        description="一眼看完运行状态"
+        icon={<DashboardOutlined />}
+      />
 
       {/* 主页立绘 */}
-      <div className="glass rounded-3xl overflow-hidden">
-        <div className="grid md:grid-cols-[1fr_300px]">
-          <div className="p-6 md:p-8 flex flex-col justify-center order-2 md:order-1">
-            <h3 className="text-2xl font-bold text-ink-900">欢迎回来～</h3>
-            <p className="text-sm text-ink-800/60 mt-1.5">
+      <Card styles={{ body: { padding: 0 } }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap' }}>
+          <div
+            style={{
+              flex: '1 1 320px',
+              minWidth: 0,
+              padding: '24px 28px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+            }}
+          >
+            <Title level={4} style={{ margin: 0 }}>
+              欢迎回来～
+            </Title>
+            <Text type="secondary" style={{ marginTop: 6 }}>
               Rabbit Robot 已就位，网关、记忆和插件都在正常运转，今天的消息也交给我吧！
-            </p>
-            <div className="flex flex-wrap gap-2 mt-4">
-              <span className="chip bg-white/70 border border-sakura-300/50 text-ink-800">{modeLabel}</span>
-              <span className="chip bg-white/70 border border-sky2-300/50 text-sky2-600">
+            </Text>
+            <Space size={[8, 8]} wrap style={{ marginTop: 16 }}>
+              <Tag color="purple">{modeLabel}</Tag>
+              <Tag color="blue">
                 {config ? `${config.activeLLM.providerId}/${config.activeLLM.modelId}` : '模型加载中…'}
-              </span>
-              <span className="chip bg-white/70 border border-cream-300/60 text-ink-800">
-                <Icon name="plugins" /> {config?.plugins.enable.length ?? 0} 个插件
-              </span>
-            </div>
+              </Tag>
+              <Tag icon={<ApiOutlined />}>{config?.plugins.enable.length ?? 0} 个插件</Tag>
+            </Space>
           </div>
-          <div className="relative order-1 md:order-2 flex items-center justify-center bg-gradient-to-b from-sky2-100/40 via-cream-100/50 to-cream-200/40 p-4">
+          <div
+            style={{
+              flex: '0 1 300px',
+              minWidth: 220,
+              padding: 16,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'linear-gradient(180deg, #F3F1FA 0%, #FBF7F9 100%)',
+            }}
+          >
             <img
               src="/home-hero.jpg"
               alt="Rabbit Robot 吉祥物"
-              className="w-full max-h-[300px] md:max-h-[400px] object-contain rounded-2xl shadow-soft"
+              className="floaty"
+              style={{
+                width: '100%',
+                maxHeight: 320,
+                objectFit: 'contain',
+                borderRadius: 12,
+              }}
             />
           </div>
         </div>
-      </div>
+      </Card>
 
       {/* 数据卡片 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard
-          icon="mode"
-          label="运行模式"
-          value={modeLabel}
-          accent={modeColor}
-        />
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 16,
+        }}
+      >
+        <StatCard icon="mode" label="运行模式" value={modeLabel} />
         <StatCard
           icon="robot"
           label="模型"
-          value={config?.mode === 'local' ? `${config.activeLLM.providerId || '—'}/${config.activeLLM.modelId || '—'}` : 'DSH 侧'}
-          accent="from-cream-200 to-sky2-300"
+          value={
+            config?.mode === 'local'
+              ? `${config.activeLLM.providerId || '—'}/${config.activeLLM.modelId || '—'}`
+              : 'DSH 侧'
+          }
         />
         <StatCard
           icon="plugins"
           label="已启用插件"
           value={String(config?.plugins.enable.length ?? 0)}
-          accent="from-sakura-300 to-cream-200"
         />
-        <StatCard
-          icon="bubble"
-          label="今日 @消息"
-          value={String(stats.atMessages)}
-          accent="from-sky2-300 to-sakura-400"
-        />
+        <StatCard icon="bubble" label="今日 @消息" value={String(stats.atMessages)} />
       </div>
 
       {/* 快速操作 */}
-      <div className="glass rounded-2xl p-5 flex flex-wrap items-center gap-3">
-        <button className="btn-primary" onClick={restart}><Icon name="refresh" /> 重启机器人</button>
-        <Link className="btn-ghost" to="/config"><Icon name="config" /> 前往配置</Link>
-        <Link className="btn-ghost" to="/plugins"><Icon name="plugins" /> 插件管理</Link>
-        <Link className="btn-ghost" to="/logs"><Icon name="logs" /> 查看日志</Link>
-        <div className="ml-auto text-xs text-ink-800/60">
-          监听 <b>{config?.server.host}:{config?.server.port}</b> ·
-          QQ Sandbox: <b>{String(config?.qq.sandbox)}</b>
+      <Card styles={{ body: { padding: 16 } }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <Button type="primary" icon={<ReloadOutlined />} onClick={restart}>
+            重启机器人
+          </Button>
+          <Button icon={<SettingOutlined />} onClick={() => navigate('/config')}>
+            前往配置
+          </Button>
+          <Button icon={<ApiOutlined />} onClick={() => navigate('/plugins')}>
+            插件管理
+          </Button>
+          <Button icon={<FileTextOutlined />} onClick={() => navigate('/logs')}>
+            查看日志
+          </Button>
+          <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
+            监听{' '}
+            <Text strong>
+              {config?.server.host}:{config?.server.port}
+            </Text>{' '}
+            · QQ Sandbox: <Text strong>{String(config?.qq.sandbox)}</Text>
+          </Text>
         </div>
-      </div>
+      </Card>
 
       {/* 互动能力状态 */}
-      <div className="glass rounded-2xl px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-ink-800/60">互动能力</span>
-        <span className={`chip ${config?.mood.enabled ? 'bg-sakura-300/50 text-sakura-500' : 'bg-gray-100 text-gray-500'}`}>
-          <Icon name="heart" /> 情绪状态机 · {config?.mood.enabled ? '已启用' : '已关闭'}
-        </span>
-        <span className={`chip ${config?.proactive.enabled ? 'bg-sky2-300/50 text-sky2-600' : 'bg-gray-100 text-gray-500'}`}>
-          <Icon name="bubble" /> 主动搭话 · {config?.proactive.enabled ? `每 ${config.proactive.checkIntervalMinutes} 分钟扫描` : '已关闭'}
-        </span>
-        <Link className="ml-auto text-sky2-600 hover:underline" to="/config">调整 →</Link>
-      </div>
+      <Card styles={{ body: { padding: '12px 16px' } }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            互动能力
+          </Text>
+          <Tag
+            color={config?.mood.enabled ? 'magenta' : undefined}
+            icon={<Icon name="heart" size={12} />}
+          >
+            情绪状态机 · {config?.mood.enabled ? '已启用' : '已关闭'}
+          </Tag>
+          <Tag
+            color={config?.proactive.enabled ? 'blue' : undefined}
+            icon={<Icon name="bubble" size={12} />}
+          >
+            主动搭话 ·{' '}
+            {config?.proactive.enabled
+              ? `每 ${config.proactive.checkIntervalMinutes} 分钟扫描`
+              : '已关闭'}
+          </Tag>
+          <Button
+            type="link"
+            size="small"
+            style={{ marginLeft: 'auto', paddingInline: 0 }}
+            onClick={() => navigate('/config')}
+          >
+            调整 →
+          </Button>
+        </div>
+      </Card>
 
       {/* 最近日志 */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="font-semibold text-ink-900 inline-flex items-center gap-1.5">
-            <Icon name="logs" />
-            最近日志
-          </h3>
-          <span className="text-xs text-ink-800/50">实时推送</span>
-        </div>
-        <div className="glass rounded-2xl p-4 max-h-80 overflow-y-auto font-mono text-xs space-y-1">
-          {logs.length === 0 && <div className="text-ink-800/40">等待日志输出…</div>}
-          {logs.map((l) => (
-            <div key={l.id} className="flex gap-2">
-              <span className={`shrink-0 chip ${levelColor(l.level)}`}>{l.level}</span>
-              <span className="text-ink-800/60 shrink-0">
-                {new Date(l.time).toLocaleTimeString()}
-              </span>
-              <span className="text-ink-900 break-all">{l.message}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+      <Card
+        title={
+          <Space size={8}>
+            <FileTextOutlined />
+            <span>最近日志</span>
+          </Space>
+        }
+        extra={
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            实时推送
+          </Text>
+        }
+      >
+        <List<LogEntry>
+          dataSource={logs}
+          size="small"
+          split={false}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="等待日志输出…" />
+            ),
+          }}
+          style={{
+            maxHeight: 320,
+            overflowY: 'auto',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+            fontSize: 12,
+          }}
+          renderItem={(l) => (
+            <List.Item style={{ padding: '4px 0', borderBlockEnd: 'none' }}>
+              <Space size={8} align="start" style={{ width: '100%' }}>
+                <Tag
+                  color={levelColor(l.level)}
+                  style={{ marginInlineEnd: 0, minWidth: 54, textAlign: 'center' }}
+                >
+                  {l.level}
+                </Tag>
+                <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                  {new Date(l.time).toLocaleTimeString()}
+                </Text>
+                <Text style={{ fontSize: 12, wordBreak: 'break-all' }}>{l.message}</Text>
+              </Space>
+            </List.Item>
+          )}
+        />
+      </Card>
     </div>
   );
 }
 
-function StatCard({ icon, label, value, accent }: { icon: IconName; label: string; value: string; accent: string }) {
+function StatCard({ icon, label, value }: { icon: IconName; label: string; value: string }) {
   return (
-    <div className="glass rounded-2xl p-5 relative overflow-hidden">
-      <div className={`absolute -top-8 -right-8 w-28 h-28 rounded-full bg-gradient-to-br ${accent} opacity-40 blur-2xl`} />
-      <div className="mb-1 text-sakura-500"><Icon name={icon} /></div>
-      <div className="text-xs text-ink-800/60">{label}</div>
-      <div className="mt-1 text-lg font-bold text-ink-900 truncate">{value}</div>
-    </div>
+    <Card styles={{ body: { padding: 20 } }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+        <span style={{ color: SAKURA_ACCENT, display: 'inline-flex' }}>
+          <Icon name={icon} size={20} />
+        </span>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {label}
+        </Text>
+        <Text
+          strong
+          title={value}
+          style={{
+            fontSize: 16,
+            display: 'block',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {value}
+        </Text>
+      </div>
+    </Card>
   );
 }
 
-function levelColor(level: LogEntry['level']) {
+function levelColor(level: LogEntry['level']): string | undefined {
   switch (level) {
-    case 'error': return 'bg-red-100 text-red-600';
-    case 'warn':  return 'bg-amber-100 text-amber-600';
-    case 'debug': return 'bg-gray-100 text-gray-500';
-    default:      return 'bg-sky2-300/40 text-sky2-600';
+    case 'error': return 'red';
+    case 'warn':  return 'orange';
+    case 'debug': return undefined;
+    default:      return 'blue';
   }
 }

@@ -1,12 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button, Card, Checkbox, Empty, List, Select, Space, Tag, Typography } from 'antd';
+import { ClearOutlined, FileTextOutlined } from '@ant-design/icons';
 import { api, type LogEntry } from '../api';
-import { Icon } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Text } = Typography;
+
+type LevelFilter = 'all' | LogEntry['level'];
 
 interface Props { ws: WebSocket | null }
 
+const FILTER_OPTIONS: { value: LevelFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'info', label: 'info' },
+  { value: 'warn', label: 'warn' },
+  { value: 'error', label: 'error' },
+  { value: 'debug', label: 'debug' },
+];
+
 export default function Logs({ ws }: Props) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [filter, setFilter] = useState<'all' | 'info' | 'warn' | 'error' | 'debug'>('all');
+  const [filter, setFilter] = useState<LevelFilter>('all');
   const [autoScroll, setAutoScroll] = useState(true);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -37,57 +51,98 @@ export default function Logs({ ws }: Props) {
   const clear = () => setLogs([]);
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-            <Icon name="logs" />
-            实时日志
-          </h2>
-          <p className="text-sm text-ink-800/60">WebSocket 实时推送 · 最多保留 500 条</p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <select className="select !w-auto" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
-            <option value="all">全部</option>
-            <option value="info">info</option>
-            <option value="warn">warn</option>
-            <option value="error">error</option>
-            <option value="debug">debug</option>
-          </select>
-          <label className="inline-flex items-center gap-1 text-sm text-ink-800">
-            <input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)} className="accent-sakura-500" />
-            自动滚动
-          </label>
-          <button className="btn-ghost !py-1.5 !px-3 text-sm" onClick={clear}><Icon name="trash" /> 清空</button>
-        </div>
-      </div>
-
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div
-        ref={boxRef}
-        className="glass rounded-2xl p-4 h-[560px] overflow-y-auto font-mono text-xs leading-relaxed space-y-1"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
       >
-        {filtered.length === 0 && <div className="text-ink-800/40">暂无日志</div>}
-        {filtered.map((l) => (
-          <div key={l.id} className="flex gap-2">
-            <span className={`shrink-0 chip ${levelColor(l.level)}`}>{l.level}</span>
-            <span className="text-ink-800/60 shrink-0 whitespace-nowrap">
-              {new Date(l.time).toLocaleTimeString()}
-            </span>
-            <span className="text-ink-900 break-all">{l.message}</span>
-            {l.meta != null && <span className="text-ink-800/50 truncate">{JSON.stringify(l.meta) as string}</span>}
-          </div>
-        ))}
+        <PageHeader
+          title="日志"
+          description="实时查看后端运行日志"
+          icon={<FileTextOutlined />}
+        />
+
+        <Space size={12} wrap style={{ marginLeft: 'auto' }}>
+          <Select<LevelFilter>
+            value={filter}
+            onChange={(v) => setFilter(v)}
+            options={FILTER_OPTIONS}
+            style={{ width: 120 }}
+          />
+          <Checkbox checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)}>
+            自动滚动
+          </Checkbox>
+          <Button icon={<ClearOutlined />} onClick={clear}>
+            清空
+          </Button>
+        </Space>
       </div>
+
+      <Card styles={{ body: { padding: 12 } }}>
+        <div
+          ref={boxRef}
+          style={{
+            height: 560,
+            overflowY: 'auto',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+            fontSize: 12,
+            lineHeight: 1.7,
+          }}
+        >
+          <List<LogEntry>
+            dataSource={filtered}
+            size="small"
+            split={false}
+            locale={{
+              emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志" />,
+            }}
+            renderItem={(l) => (
+              <List.Item style={{ padding: '3px 0', borderBlockEnd: 'none' }}>
+                <Space size={8} align="start" style={{ width: '100%' }}>
+                  <Tag
+                    color={levelColor(l.level)}
+                    style={{ marginInlineEnd: 0, minWidth: 54, textAlign: 'center' }}
+                  >
+                    {l.level}
+                  </Tag>
+                  <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                    {new Date(l.time).toLocaleTimeString()}
+                  </Text>
+                  <Text style={{ fontSize: 12, wordBreak: 'break-all' }}>{l.message}</Text>
+                  {l.meta != null && (
+                    <Text
+                      type="secondary"
+                      style={{
+                        fontSize: 12,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        maxWidth: 320,
+                      }}
+                    >
+                      {JSON.stringify(l.meta) as string}
+                    </Text>
+                  )}
+                </Space>
+              </List.Item>
+            )}
+          />
+        </div>
+      </Card>
     </div>
   );
 }
 
-function levelColor(level: LogEntry['level']) {
+function levelColor(level: LogEntry['level']): string | undefined {
   switch (level) {
-    case 'error': return 'bg-red-100 text-red-600';
-    case 'warn':  return 'bg-amber-100 text-amber-600';
-    case 'debug': return 'bg-gray-100 text-gray-500';
-    default:      return 'bg-sky2-300/40 text-sky2-600';
+    case 'error': return 'red';
+    case 'warn':  return 'orange';
+    case 'debug': return undefined;
+    default:      return 'blue';
   }
 }

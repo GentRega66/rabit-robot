@@ -1,10 +1,37 @@
 import { useEffect, useState } from 'react';
+import {
+  App as AntdApp,
+  Alert,
+  Button,
+  Card,
+  Empty,
+  Input,
+  List,
+  Pagination,
+  Segmented,
+  Select,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  ApiOutlined,
+  DatabaseOutlined,
+  DeleteOutlined,
+  UnorderedListOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { api, type Mem0Memory } from '../api';
-import { Icon } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Text } = Typography;
 
 type Mode = 'ping' | 'list' | 'search';
 
 export default function Memories() {
+  const { message, modal } = AntdApp.useApp();
+
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [ping, setPing] = useState<{ ok: boolean; message: string } | null>(null);
   const [mode, setMode] = useState<Mode>('list');
@@ -21,7 +48,6 @@ export default function Memories() {
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [sort, setSort] = useState<'desc' | 'asc'>('desc');
-  const [jumpDraft, setJumpDraft] = useState('');
 
   useEffect(() => {
     api<any>('/api/config').then((c) => setEnabled(c.mem0?.enabled)).catch(() => setEnabled(false));
@@ -71,238 +97,214 @@ export default function Memories() {
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const clearAll = async () => {
+  const clearAll = () => {
     const msg = scope === 'all'
-      ? '⚠ 确定清空全部记忆？这个操作无法恢复！'
-      : `⚠ 确定清空 ${scope === 'user' ? `用户 ${userId}` : `群 ${agentId}`} 的全部记忆？`;
-    if (!confirm(msg)) return;
-    const params = new URLSearchParams();
-    if (scope === 'user' && userId) params.set('user_id', userId);
-    if (scope === 'group' && agentId) params.set('agent_id', agentId);
-    const r = await api<{ ok: boolean }>(`/api/mem0?${params}`, { method: 'DELETE' }).catch(() => ({ ok: false }));
-    if (r.ok) { alert('已清空 ✨'); runList(1); }
+      ? '确定清空全部记忆？这个操作无法恢复！'
+      : `确定清空 ${scope === 'user' ? `用户 ${userId}` : `群 ${agentId}`} 的全部记忆？`;
+    modal.confirm({
+      title: '清空记忆',
+      content: msg,
+      okText: '清空',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const params = new URLSearchParams();
+        if (scope === 'user' && userId) params.set('user_id', userId);
+        if (scope === 'group' && agentId) params.set('agent_id', agentId);
+        const r = await api<{ ok: boolean }>(`/api/mem0?${params}`, { method: 'DELETE' }).catch(() => ({ ok: false }));
+        if (r.ok) {
+          message.success('已清空 ✨');
+          void runList(1);
+        } else {
+          message.error('清空失败，请稍后再试');
+        }
+      },
+    });
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-4">
-      <div className="flex items-center justify-between flex-wrap gap-3 shrink-0">
-        <div>
-          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-            <Icon name="memories" />
-            记忆管理（Mem0）
-          </h2>
-          <p className="text-sm text-ink-800/60">
-            让机器人跨群跨用户记住事情。去「配置 → 记忆」填好 API Key 就会自动存储。
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <span className={`chip ${enabled ? 'bg-sky2-300/60 text-sky2-600' : 'bg-sakura-300/60 text-sakura-500'}`}>
-            {enabled ? '✓ 已启用' : '未启用'}
-          </span>
-          <button className="btn-ghost text-xs" onClick={runPing}><Icon name="plug" /> 测试连通</button>
-        </div>
+    <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <PageHeader
+        title="记忆管理"
+        description="长期记忆检索与清理"
+        icon={<DatabaseOutlined />}
+      />
+
+      <div className="flex items-center justify-end gap-2" style={{ marginTop: -8, marginBottom: 12 }}>
+        <Tag color={enabled ? 'green' : 'red'} style={{ marginInlineEnd: 0 }}>
+          {enabled ? '✓ 已启用' : '未启用'}
+        </Tag>
+        <Button size="small" icon={<ApiOutlined />} onClick={() => void runPing()}>测试连通</Button>
       </div>
 
       {ping && (
-        <div className={`glass rounded-2xl p-3 text-sm shrink-0 ${ping.ok ? 'text-sky2-600' : 'text-red-500'}`}>
-          {ping.message}
-        </div>
+        <Alert
+          style={{ marginBottom: 16 }}
+          showIcon
+          type={ping.ok ? 'success' : 'error'}
+          message={ping.message}
+        />
       )}
 
       {/* 查询区（固定） */}
-      <div className="glass rounded-2xl p-5 space-y-4 shrink-0">
-        <div className="flex gap-2">
-          <button
-            onClick={() => setMode('list')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm ${mode === 'list' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
-          ><Icon name="list" /> 列出全部</button>
-          <button
-            onClick={() => setMode('search')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm ${mode === 'search' ? 'bg-sakura-400 text-white' : 'bg-white/60'}`}
-          ><Icon name="search" /> 语义搜索</button>
-        </div>
+      <Card size="small" style={{ marginBottom: 16 }}>
+        <Segmented
+          style={{ marginBottom: 12 }}
+          value={mode}
+          onChange={(v) => setMode(v as Mode)}
+          options={[
+            { value: 'list', label: <span><UnorderedListOutlined /> 列出全部</span> },
+            { value: 'search', label: <span><SearchOutlined /> 语义搜索</span> },
+          ]}
+        />
 
         <div className="grid md:grid-cols-4 gap-3">
           <div>
-            <div className="text-[11px] text-ink-800/60 mb-1">范围</div>
-            <select className="select" value={scope} onChange={(e) => setScope(e.target.value as any)}>
-              <option value="all">所有</option>
-              <option value="user">按用户</option>
-              <option value="group">按群</option>
-            </select>
+            <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>范围</Text>
+            <Select
+              style={{ width: '100%' }}
+              value={scope}
+              onChange={(v) => setScope(v as 'all' | 'user' | 'group')}
+              options={[
+                { value: 'all', label: '所有' },
+                { value: 'user', label: '按用户' },
+                { value: 'group', label: '按群' },
+              ]}
+            />
           </div>
           {(scope === 'all' || scope === 'user') && (
             <div>
-              <div className="text-[11px] text-ink-800/60 mb-1">userId（可选）</div>
-              <input className="input" value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="QQ 用户 ID" />
+              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>userId（可选）</Text>
+              <Input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="QQ 用户 ID" />
             </div>
           )}
           {(scope === 'all' || scope === 'group') && (
             <div>
-              <div className="text-[11px] text-ink-800/60 mb-1">群 agentId（可选）</div>
-              <input className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)} placeholder="guildId" />
+              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>群 agentId（可选）</Text>
+              <Input value={agentId} onChange={(e) => setAgentId(e.target.value)} placeholder="guildId" />
             </div>
           )}
           {mode === 'search' && (
             <div>
-              <div className="text-[11px] text-ink-800/60 mb-1">搜索 query</div>
-              <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="用户喜欢什么？" />
+              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>搜索 query</Text>
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onPressEnter={() => { if (query) void runSearch(); }}
+                placeholder="用户喜欢什么？"
+              />
             </div>
           )}
         </div>
 
-        <div className="flex gap-2">
-          {mode === 'list' && <button className="btn-primary" onClick={() => runList(1)}><Icon name="list" /> 列出</button>}
-          {mode === 'search' && (
-            <button className="btn-primary" disabled={!query} onClick={runSearch}><Icon name="search" /> 搜索</button>
+        <Space style={{ marginTop: 12 }}>
+          {mode === 'list' && (
+            <Button type="primary" icon={<UnorderedListOutlined />} onClick={() => void runList(1)}>列出</Button>
           )}
-          <button className="btn-ghost" onClick={clearAll}><Icon name="trash" /> 清空当前范围</button>
-        </div>
-      </div>
+          {mode === 'search' && (
+            <Button type="primary" icon={<SearchOutlined />} disabled={!query} onClick={() => void runSearch()}>
+              搜索
+            </Button>
+          )}
+          <Button danger icon={<DeleteOutlined />} onClick={clearAll}>清空当前范围</Button>
+        </Space>
+      </Card>
 
       {/* 结果：只有中间列表滚动，分页固定在底部 */}
-      <div className="glass rounded-2xl p-5 flex-1 min-h-0 flex flex-col">
-        <div className="flex items-center justify-between mb-3 shrink-0">
-          <h3 className="font-bold text-ink-900">记忆条目</h3>
+      <Card
+        size="small"
+        style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+        styles={{ body: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } }}
+      >
+        <div className="flex items-center justify-between" style={{ marginBottom: 12 }}>
+          <Text strong>记忆条目</Text>
           {mode !== 'ping' && (
-            <span className="text-xs text-ink-800/50">
+            <Text type="secondary" style={{ fontSize: 12 }}>
               共 {total} 条{mode === 'list' && total > 0 && ` · 第 ${page}/${totalPages} 页`}
-            </span>
+            </Text>
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-          {loading && <div className="text-center py-12 text-ink-800/50">加载中…</div>}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}>
+          {loading && (
+            <div style={{ textAlign: 'center', padding: 48 }}>
+              <Spin />
+            </div>
+          )}
           {!loading && mode === 'ping' && (
-            <div className="text-center py-12 text-ink-800/50">点「测试连通」按钮检查 Mem0 云端</div>
+            <Empty description="点「测试连通」按钮检查 Mem0 云端" />
           )}
           {!loading && mode !== 'ping' && results.length === 0 && (
-            <div className="text-center py-12 text-ink-800/50">
-              还没有存储任何记忆<br />
-              <span className="text-[11px]">等机器人被 @ 一次就会自动写入（如果已启用 Mem0）</span>
-            </div>
+            <Empty
+              description={(
+                <div>
+                  <div>还没有存储任何记忆</div>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    等机器人被 @ 一次就会自动写入（如果已启用 Mem0）
+                  </Text>
+                </div>
+              )}
+            />
           )}
           {!loading && results.length > 0 && (
-            <div className="space-y-2">
-              {results.map((m) => (
-                <div key={m.id} className="rounded-2xl bg-white/60 border border-sakura-300/40 p-3">
-                  <div className="flex items-center gap-2 mb-1 flex-wrap">
-                    {m.user_id && <span className="chip bg-sky2-300/40 text-sky2-600 text-[10px]">user:{m.user_id.slice(0, 12)}</span>}
-                    {m.agent_id && <span className="chip bg-sakura-300/40 text-sakura-500 text-[10px]">group:{m.agent_id.slice(0, 12)}</span>}
-                    {m.score != null && <span className="chip bg-cream-200 text-ink-800/70 text-[10px]">相似度 {(m.score * 100).toFixed(0)}%</span>}
-                    {m.categories?.slice(0, 2).map((c) => (
-                      <span key={c} className="chip bg-cream-200 text-ink-800/70 text-[10px]">{c}</span>
-                    ))}
-                    {m.created_at && (
-                      <span className="ml-auto text-[10px] text-ink-800/40">{new Date(m.created_at).toLocaleString()}</span>
-                    )}
+            <List
+              split={false}
+              dataSource={results}
+              renderItem={(m) => (
+                <List.Item style={{ display: 'block', padding: 0, marginBottom: 8, border: 'none' }}>
+                  <div style={{ border: '1px solid #E7E9F2', borderRadius: 10, padding: 10 }}>
+                    <div className="flex items-center gap-1 flex-wrap" style={{ marginBottom: 4 }}>
+                      {m.user_id && <Tag color="blue">user:{m.user_id.slice(0, 12)}</Tag>}
+                      {m.agent_id && <Tag color="magenta">group:{m.agent_id.slice(0, 12)}</Tag>}
+                      {m.score != null && <Tag color="gold">相似度 {(m.score * 100).toFixed(0)}%</Tag>}
+                      {m.categories?.slice(0, 2).map((c) => (
+                        <Tag key={c}>{c}</Tag>
+                      ))}
+                      {m.created_at && (
+                        <Text type="secondary" style={{ fontSize: 10, marginLeft: 'auto' }}>
+                          {new Date(m.created_at).toLocaleString()}
+                        </Text>
+                      )}
+                    </div>
+                    <Text style={{ display: 'block', paddingLeft: 4 }}>{m.memory}</Text>
                   </div>
-                  <div className="text-sm text-ink-900 pl-1">{m.memory}</div>
-                </div>
-              ))}
-            </div>
+                </List.Item>
+              )}
+            />
           )}
         </div>
 
         {/* 分页（固定） */}
-        {mode === 'list' && total > 0 && (() => {
-          const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
-          // 构造页码窗口（antd / shadcn 风格）
-          // 显示：当前页前后各 1 页，两侧省略号 + 首尾
-          const buildWindow = (cur: number, max: number): (number | '…')[] => {
-            if (max <= 7) return Array.from({ length: max }, (_, i) => i + 1);
-            const win: (number | '…')[] = [1];
-            const left = Math.max(2, cur - 1);
-            const right = Math.min(max - 1, cur + 1);
-            if (left > 2) win.push('…');
-            for (let i = left; i <= right; i++) win.push(i);
-            if (right < max - 1) win.push('…');
-            win.push(max);
-            return win;
-          };
-          const window = buildWindow(page, totalPages);
-          const goto = (p: number) => {
-            if (p < 1 || p > totalPages || p === page) return;
-            void runList(p);
-          };
-          const jumpInput = (ev: React.KeyboardEvent<HTMLInputElement>) => {
-            if (ev.key !== 'Enter') return;
-            const v = Number(jumpDraft);
-            if (v >= 1 && v <= totalPages) goto(v);
-            setJumpDraft('');
-          };
-
-          return (
-            <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-sakura-300/40 flex-wrap shrink-0">
-              {/* 左：pageSize + 排序 */}
-              <div className="flex items-center gap-3 text-xs text-ink-800/60">
-                <div className="flex items-center gap-1">
-                  <span>每页</span>
-                  <select
-                    className="select w-auto py-1 text-xs"
-                    value={pageSize}
-                    onChange={(e) => void runList(1, Number(e.target.value))}
-                  >
-                    <option value={20}>20</option>
-                    <option value={50}>50</option>
-                    <option value={100}>100</option>
-                  </select>
-                  <span>条</span>
-                </div>
-                <div className="flex items-center gap-1 rounded-lg bg-white/60 px-1 py-0.5">
-                  <button
-                    className={`px-2 py-0.5 rounded text-[11px] ${sort === 'desc' ? 'bg-sakura-400 text-white' : 'text-ink-800/60'}`}
-                    onClick={() => sort !== 'desc' && void runList(page, pageSize, 'desc')}
-                  >新 → 旧</button>
-                  <button
-                    className={`px-2 py-0.5 rounded text-[11px] ${sort === 'asc' ? 'bg-sakura-400 text-white' : 'text-ink-800/60'}`}
-                    onClick={() => sort !== 'asc' && void runList(page, pageSize, 'asc')}
-                  >旧 → 新</button>
-                </div>
-              </div>
-
-              {/* 右：页码 + 跳页 */}
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  className="btn-ghost !py-1 !px-2 text-xs"
-                  disabled={page <= 1}
-                  onClick={() => goto(page - 1)}
-                >‹</button>
-                {window.map((w, i) => w === '…' ? (
-                  <span key={`e${i}`} className="px-1 text-ink-800/40 select-none">…</span>
-                ) : (
-                  <button
-                    key={w}
-                    className={`!py-1 !px-2 rounded-lg text-xs min-w-[28px] ${
-                      w === page
-                        ? 'bg-sakura-400 text-white'
-                        : 'bg-white/60 text-ink-800/70 hover:bg-white'
-                    }`}
-                    onClick={() => goto(w)}
-                  >{w}</button>
-                ))}
-                <button
-                  className="btn-ghost !py-1 !px-2 text-xs"
-                  disabled={page >= totalPages}
-                  onClick={() => goto(page + 1)}
-                >›</button>
-
-                <span className="ml-1 text-[11px] text-ink-800/50">共 {totalPages} 页</span>
-                <input
-                  className="input !py-1 !w-14 text-center text-xs"
-                  placeholder="跳"
-                  value={jumpDraft}
-                  onChange={(e) => setJumpDraft(e.target.value.replace(/\D/g, ''))}
-                  onKeyDown={jumpInput}
-                  onBlur={() => setJumpDraft('')}
-                  title="输入页码回车跳转"
-                />
-              </div>
-            </div>
-          );
-        })()}
-      </div>
+        {mode === 'list' && total > 0 && (
+          <div
+            className="flex items-center justify-between gap-3 flex-wrap"
+            style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #E7E9F2' }}
+          >
+            <Space size={8}>
+              <Text type="secondary" style={{ fontSize: 12 }}>排序</Text>
+              <Segmented
+                size="small"
+                value={sort}
+                onChange={(v) => void runList(page, pageSize, v as 'desc' | 'asc')}
+                options={[
+                  { value: 'desc', label: '新 → 旧' },
+                  { value: 'asc', label: '旧 → 新' },
+                ]}
+              />
+            </Space>
+            <Pagination
+              size="small"
+              current={page}
+              pageSize={pageSize}
+              total={total}
+              showSizeChanger
+              pageSizeOptions={['20', '50', '100']}
+              showQuickJumper
+              onChange={(p, s) => void runList(s !== pageSize ? 1 : p, s)}
+            />
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

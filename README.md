@@ -2,7 +2,7 @@
 
 一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话、语音回复和插件系统。
 
-当前版本：**0.4.3**（见 [VERSION](./VERSION)）
+当前版本：**0.5.0**（见 [VERSION](./VERSION)）
 
 - 🐧 QQ 群 / 频道机器人（官方 WebSocket 网关）
 - 🚀 多机器人启动页（选择 / 新增机器人，各自独立配置与记忆，子机器人默认从 7801 起分配端口）
@@ -26,7 +26,7 @@
 - 📜 记忆库真分页（后端直接 SQLite LIMIT/OFFSET，支持新→旧 / 旧→新排序、antd 风格页码窗口 + 快速跳页）
 - 🔁 群聊复读附和（不同人连着说同一句话时，直接跟上复读，不挨个生成回复）
 - 🐳 Docker 部署（多阶段构建，镜像内置 git + openssh + better-sqlite3 预编译，配置 / 数据全部挂载持久化；支持 SSH 密钥挂载做 Git 同步）
-- 🎨 自绘 SVG 二次元图标 + 粉蓝主题控制台，保存即热重载
+- 🎨 Ant Design 组件库控制台：低调鸢尾紫主题 + 二次元吉祥物点缀、分组侧边导航、统一反馈与文字层级，保存即热重载
 - 🚨 人格自成长保护：自我边界段防角色名昵称漂移（如群友叫"春困"不会让机器人说自己困）、禁止编造生理状态（困/累/饿/想睡觉）
 - 🛡 消息队列刷屏修复：按会话串行处理、多条消息自动合并为单条上下文，消息密集时不再刷屏、也减少 LLM 调用次数
 - 🤝 **跨 Engine 群事件去重**：多机器人（如爱弥斯 + 氖喵）同时监听同一群时，plugin 响应 / 复读附和 / 正常 LLM 回复三条管线全部原子锁文件协调；被 `@` 时保留各自回复
@@ -435,6 +435,8 @@ export default plugin;
 
 ## 5. 控制台页面
 
+控制台基于 Ant Design 搭建，左侧为**分组侧边导航**（概览 / 机器人 / 对话与记忆 / 人格与成长 / 系统），页面组件、反馈提示、文字层级统一由 AntD 与主题令牌控制。
+
 | 页面 | 用途 |
 | --- | --- |
 | **启动页** | 列出所有机器人：启动 / 停止 / 打开管理界面 / 新增机器人；子机器人直接进入自己的管理界面，不显示启动页 |
@@ -652,8 +654,12 @@ rabbit-robot/
 │   └── config.local.yaml       # 本地配置（不入库）
 ├── client/
 │   └── src/
-│       ├── components/NavIcon.tsx  # 自绘 SVG 图标（24×24）
-│       └── pages/                  # 仪表盘/用量/群聊/记忆/知识库/定时/内心/配置/插件/日志
+│       ├── App.tsx                  # AppShell：AntD Layout + 分组侧边菜单
+│       ├── theme.ts                 # AntD 主题（低调鸢尾紫 + 二次元点缀色）
+│       ├── components/
+│       │   ├── NavIcon.tsx          # 自绘 SVG 图标（吉祥物/心形点缀，24×24）
+│       │   └── PageHeader.tsx       # 全站统一页面标题组件
+│       └── pages/                   # 仪表盘/机器人/用量/群聊/记忆/知识库/定时/内心/配置/插件/日志/表情包库
 ├── plugins/                    # 外部插件
 ├── vendor/dsh-tools-shim/      # DSH 工具定义兼容层
 ├── VERSION                     # 当前版本号
@@ -664,10 +670,11 @@ rabbit-robot/
 
 ## 10. 版本
 
-当前版本 **0.4.3**，版本号记录在根目录 [VERSION](./VERSION)。
+当前版本 **0.5.0**，版本号记录在根目录 [VERSION](./VERSION)。
 
 | 版本 | 日期 | 主要内容 |
 | --- | --- | --- |
+| 0.5.0 | 2026-12-18 | 前端 Ant Design 化重构：全面接入 antd + @ant-design/icons，统一组件/尺寸/文字层级；分组侧边导航重构信息架构；message/Modal 替代原生 alert/confirm/prompt；低调鸢尾紫主题 + 二次元吉祥物点缀；克制进入/悬停动画 |
 | 0.4.3 | 2026-12-18 | AI 生图插件（LLM 意图判断 + prompt 优化 + safe 关键词）、表情包二进制直传 QQ（base64 JSON file_data，multipart 被 QQ 网关拒）、素材库 backupLocal 去掉永远 false 的 publicBaseUrl 条件 + ensureLocalBuffer 老素材自动补备份、replyGate 外向性 factor 双路径兼容（extroversion 从顶层读）、should-reply-llm 15s 超时 + SKIP、插件 dispatch 锁顺序修正（先 dispatch 后 tryAcquire，防普通聊天消息白占锁窗口）、群聊 sendImageBuffer 必须传 groupOpenid（channelId 在群里是空字符串）、Docker 三重防残留（scripts/up.sh + healthcheck.sh + compose 自定义 healthcheck） |
 | 0.4.2 | 2026-12-17 | 跨进程去重加固（原子锁文件 + 30s 回复锁 + 60s 发送内容锁 + msg_seq 全局自增）、QQ 群消息 raw.id 复用修复、提醒三层去重、工具协议泄漏拦截、接话闸门外向性 factor 修复与轨迹日志、判定 15s 超时保护、代码可读性增强 |
 | 0.4.1 | 2026-12-14 | 跨 Engine 群事件去重、游戏知识库 25 篇、回复不再拆段、情绪疲惫系数下调 |

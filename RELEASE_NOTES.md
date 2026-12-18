@@ -4,6 +4,61 @@
 
 ---
 
+## v0.5.0（2026-12-18）
+
+这个版本做的是**前端控制台的全面 Ant Design 化重构**——把原本手搓的 Tailwind 组件、五彩斑斓的「樱花粉 + 天空蓝」主题、满屏的原生 `alert/confirm/prompt`，一次性收敛成一套统一、低调、可维护的 AntD 界面。后端接口与业务逻辑**零改动**。
+
+### 一、引入 Ant Design 组件库
+
+- 新增 `antd`（v5.x）与 `@ant-design/icons` 依赖，`client/src/main.tsx` 用 `ConfigProvider` + `<App>` 包裹整个应用，配置 `zh_CN` 语言与主题令牌。
+- 全部交互组件替换为 AntD 现成组件：按钮 `Button`、标签 `Tag`、输入 `Input/Input.TextArea`、下拉 `Select`、开关 `Switch`、多选 `Checkbox`、分段 `Segmented`、表格 `Table`、列表 `List`、卡片 `Card`、进度条 `Progress`、滑杆 `Slider`、空态 `Empty`、加载 `Spin`、弹层 `Modal/Drawer` 等，不再手搓。
+- 保留自绘 SVG 图标 `NavIcon.tsx`，仅用于吉祥物 / 心形等情感化点缀；通用图标全部改用 `@ant-design/icons`。
+
+### 二、样式一致性
+
+- 主题令牌统一 `controlHeight: 36`、`borderRadius: 10`，按钮 / 输入框 / 下拉框跨页面尺寸、圆角、内边距一致，消除「A 页面按钮和 B 页面按钮宽高不一样」的问题。
+- 新建共享组件 `PageHeader`，全站页面标题（`Typography.Title level={4}` + 说明文字）统一。
+- 文字层级统一：标题 / 区块标题 / 说明 / 正文分别对应 `Typography` 的 Title 与 Text（secondary）。
+
+### 三、反馈与弹层规范化
+
+- 原生 `window.alert` → AntD `message.success/error/warning/info`（共清理 19 处）。
+- 原生 `window.confirm` → `Modal.confirm` / `Popconfirm`，危险操作统一带红色 `danger` 确认。
+- 原生 `window.prompt`（插件 id 输入）→ 受控 `Modal` + `Input`。
+- 手搓遮罩弹窗统一改为 `Modal` / `Drawer`；所有页面通过 `App.useApp()` 获取带主题上下文的 `message` / `modal` 实例。
+
+### 四、信息架构重构（功能分区）
+
+- `AppShell` 从「顶部平铺 12 项导航」改为 **AntD `Layout`（可折叠 Sider + Header + Content + Footer）**，侧边菜单按功能分组：
+  - 概览（仪表盘）
+  - 机器人（机器人管理）
+  - 对话与记忆（聊天管理 / 记忆管理 / 知识库 / 定时任务 / 表情包库）
+  - 人格与成长（内心）
+  - 系统（配置 / 插件 / 日志 / 用量）
+- 双态路由（Manager 启动页 vs 子机器人直达）的 `shellPrefix` / `rootPath` 逻辑保持不变；停止服务确认、在线状态改用 `Modal` + `Badge`。
+
+### 五、主题色：低调但有二次元特色
+
+- 主色从高饱和的樱花粉 / 天空蓝改为**静雅鸢尾紫 `#6E62B8`**，页面底色近白冷灰 `#F6F7FB`，边框低饱和。
+- 保留低饱和樱花粉 `#EFAFC6` 作为情感化点缀色（心形、徽标、标题下划线），吉祥物 `home-hero.jpg` 继续作为 Logo 与仪表盘立绘，二次元气质不丢、观感更克制。
+
+### 六、动画
+
+- 组件过渡交给 AntD 自带动画（菜单折叠、Modal/Tabs/Collapse、Switch、Progress）。
+- 自定义动画收敛为克制的：内容区进入淡入上移（`fade-in-up` 0.3s）、吉祥物柔和浮动（幅度减半）、卡片悬停轻微反馈；移除旧的高饱和发光与大面积模糊色块。
+
+### 七、配套清理与文档
+
+- 移除 `index.css` 中不再使用的 `.glass/.btn/.chip/.input` 等旧类，精简 `tailwind.config.js`（Tailwind 只保留布局工具类，组件样式交给 AntD）。
+- `README.md` 更新技术栈、控制台说明与版本表；`VERSION` 与各 `package.json` 统一升至 `0.5.0`。
+
+### 升级说明
+
+- 前端改动对运行数据无影响，无需迁移；直接 `npm install` 安装新增的 `antd` 依赖后重启即可。
+- 后端接口、配置字段、数据存储均未变化，升级无破坏性变更。
+
+---
+
 ## v0.4.3（2026-12-18）
 
 这个版本的核心是**三件事**：让机器人能**真的 AI 生图**、让**表情包二进制直传**（QQ 不接受 multipart）、以及**宿主残留进程三重防护**——因为手动起了 `node dist/index.js` 忘了停，跟容器里的 bot 绑同一个 QQ AppID，反复导致同一句话被处理两次、图发出去了 LLM 还说"我不能出图"。

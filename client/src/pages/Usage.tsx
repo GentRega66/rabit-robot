@@ -1,12 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
+  Button,
+  Card,
+  Empty,
+  Segmented,
+  Space,
+  Spin,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+  type TableColumnsType,
+} from 'antd';
+import {
+  BarChartOutlined,
+  DatabaseOutlined,
+  ReloadOutlined,
+  SlidersOutlined,
+} from '@ant-design/icons';
+import {
   fetchUsage,
   type UsageKind,
+  type UsageModelReport,
   type UsageRange,
   type UsageReport,
   type UsageTotals,
 } from '../api';
 import { Icon } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Text } = Typography;
 
 const RANGES: { id: UsageRange; label: string }[] = [
   { id: 'today', label: '今日' },
@@ -15,12 +39,12 @@ const RANGES: { id: UsageRange; label: string }[] = [
   { id: 'all', label: '全部' },
 ];
 
-const KIND_META: Record<UsageKind, { label: string; cls: string }> = {
-  chat: { label: '对话', cls: 'bg-sky2-300/45 text-sky2-600' },
-  vision: { label: '识图', cls: 'bg-sakura-300/45 text-sakura-500' },
-  embedding: { label: '向量', cls: 'bg-cream-300/70 text-ink-800' },
-  tts: { label: '语音', cls: 'bg-amber-100 text-amber-700' },
-  image: { label: '生图', cls: 'bg-violet-300/45 text-violet-600' },
+const KIND_META: Record<UsageKind, { label: string; color: string }> = {
+  chat: { label: '对话', color: 'blue' },
+  vision: { label: '识图', color: 'magenta' },
+  embedding: { label: '向量', color: 'cyan' },
+  tts: { label: '语音', color: 'gold' },
+  image: { label: '生图', color: 'purple' },
 };
 
 function fmt(n: number): string {
@@ -37,6 +61,77 @@ function compact(n: number): string {
 
 function hasAnyUsage(t: UsageTotals): boolean {
   return t.totalTokens > 0 || t.requests > 0 || t.chars > 0;
+}
+
+const MODEL_COLUMNS: TableColumnsType<UsageModelReport> = [
+  {
+    title: '模型',
+    dataIndex: 'model',
+    key: 'model',
+    render: (value: string) => <Text style={{ wordBreak: 'break-all' }}>{value}</Text>,
+  },
+  {
+    title: '用量',
+    key: 'usage',
+    align: 'right',
+    render: (_, m) =>
+      m.totals.totalTokens > 0
+        ? `${fmt(m.totals.totalTokens)} tokens`
+        : m.totals.chars > 0
+          ? `${fmt(m.totals.chars)} 字语音`
+          : `${fmt(m.totals.requests)} 次请求`,
+  },
+  {
+    title: '输入 / 输出',
+    key: 'io',
+    align: 'right',
+    render: (_, m) => `入 ${fmt(m.totals.inputTokens)} · 出 ${fmt(m.totals.outputTokens)}`,
+  },
+  {
+    title: '请求',
+    key: 'requests',
+    align: 'right',
+    width: 90,
+    render: (_, m) => fmt(m.totals.requests),
+  },
+  {
+    title: '用途',
+    key: 'kinds',
+    render: (_, m) => (
+      <Space size={[4, 4]} wrap>
+        {m.kinds.map((k) => (
+          <Tag key={k.kind} color={KIND_META[k.kind].color} style={{ marginInlineEnd: 0 }}>
+            {KIND_META[k.kind].label} ·{' '}
+            {k.kind === 'tts' ? `${fmt(k.chars)} 字` : fmt(k.totalTokens)}
+          </Tag>
+        ))}
+      </Space>
+    ),
+  },
+];
+
+function renderKindDetails(m: UsageModelReport) {
+  return (
+    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+      {m.kinds.map((k) => (
+        <Space key={k.kind} size={8} wrap>
+          <Tag color={KIND_META[k.kind].color} style={{ marginInlineEnd: 0 }}>
+            {KIND_META[k.kind].label}
+          </Tag>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {k.kind === 'tts'
+              ? `${fmt(k.requests)} 次${k.totalTokens ? ` · ${fmt(k.totalTokens)} tokens` : ' · 按字符计费'}`
+              : `入 ${fmt(k.inputTokens)} · 出 ${fmt(k.outputTokens)} · ${fmt(k.requests)} 次`}
+          </Text>
+          {k.missingUsage > 0 && (
+            <Text type="warning" style={{ fontSize: 12 }}>
+              {fmt(k.missingUsage)} 次上游未返回 usage
+            </Text>
+          )}
+        </Space>
+      ))}
+    </Space>
+  );
 }
 
 export default function Usage() {
@@ -70,233 +165,284 @@ export default function Usage() {
   const totals = data?.totals;
   const hasData = !!data && data.providers.length > 0;
   const dailyMax = Math.max(1, ...(data?.daily.map((d) => d.totalTokens) ?? [0]));
+  const labelEvery = Math.max(1, Math.ceil((data?.daily.length ?? 0) / 10));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-            <Icon name="chart" />
-            Token 用量
-          </h2>
-          <p className="text-sm text-ink-800/60">
-            按 Provider、模型、用途分开统计，不会把不同模型加在一起
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="glass rounded-2xl p-1 flex gap-1">
-            {RANGES.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => setRange(r.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
-                  range === r.id
-                    ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
-                    : 'text-ink-800/65 hover:bg-white/70'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="btn-ghost !px-3 !py-2 text-xs"
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
+      >
+        <PageHeader
+          title="用量"
+          description="Token 与字符用量统计"
+          icon={<BarChartOutlined />}
+        />
+        <Space size={12} wrap style={{ marginLeft: 'auto' }}>
+          <Segmented
+            value={range}
+            onChange={(v) => setRange(v as UsageRange)}
+            options={RANGES.map((r) => ({ label: r.label, value: r.id }))}
+          />
+          <Button
+            icon={<ReloadOutlined />}
+            loading={loading}
             onClick={() => void load()}
             title="刷新"
           >
-            <Icon name="refresh" size={16} />
             刷新
-          </button>
-        </div>
+          </Button>
+        </Space>
       </div>
 
-      {error && (
-        <div className="glass rounded-2xl p-4 text-sm text-red-600 bg-red-50/70">加载失败：{error}</div>
-      )}
+      {error && <Alert type="error" showIcon message={`加载失败：${error}`} />}
 
       {/* 汇总卡片 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <SummaryCard icon="chart" label="总 Tokens" value={totals ? fmt(totals.totalTokens) : '—'} accent="from-sakura-300 to-sky2-300" />
-        <SummaryCard icon="cpu" label="输入 Tokens" value={totals ? fmt(totals.inputTokens) : '—'} accent="from-sky2-300 to-cream-200" />
-        <SummaryCard icon="sparkles" label="输出 Tokens" value={totals ? fmt(totals.outputTokens) : '—'} accent="from-sakura-300 to-cream-200" />
-        <SummaryCard icon="bubble" label="请求次数" value={totals ? fmt(totals.requests) : '—'} accent="from-cream-200 to-sky2-300" />
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 16,
+        }}
+      >
+        <SummaryCard icon="chart" label="总 Tokens" value={totals ? fmt(totals.totalTokens) : '—'} />
+        <SummaryCard icon="cpu" label="输入 Tokens" value={totals ? fmt(totals.inputTokens) : '—'} />
+        <SummaryCard icon="sparkles" label="输出 Tokens" value={totals ? fmt(totals.outputTokens) : '—'} />
+        <SummaryCard icon="bubble" label="请求次数" value={totals ? fmt(totals.requests) : '—'} />
       </div>
 
       {/* 用途拆分 */}
       {data && data.byKind.length > 0 && (
-        <div className="glass rounded-2xl p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold text-ink-900 inline-flex items-center gap-1.5">
-              <Icon name="sliders" size={18} />
-              按用途拆分
-            </h3>
-            <span className="text-xs text-ink-800/50">
+        <Card
+          title={
+            <Space size={8}>
+              <SlidersOutlined />
+              <span>按用途拆分</span>
+            </Space>
+          }
+          extra={
+            <Text type="secondary" style={{ fontSize: 12 }}>
               {data.since ? `最早记录 ${data.since}` : '暂无数据'}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            </Text>
+          }
+        >
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+              gap: 12,
+            }}
+          >
             {data.byKind.map((k) => (
-              <div key={k.kind} className="rounded-xl bg-white/55 border border-white/70 px-3 py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`chip ${KIND_META[k.kind].cls}`}>{KIND_META[k.kind].label}</span>
-                  <span className="text-sm font-semibold text-ink-900">
+              <div
+                key={k.kind}
+                style={{ border: '1px solid #E7E9F2', borderRadius: 10, padding: '10px 12px' }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <Tag color={KIND_META[k.kind].color} style={{ marginInlineEnd: 0 }}>
+                    {KIND_META[k.kind].label}
+                  </Tag>
+                  <Text strong>
                     {k.kind === 'tts' ? `${fmt(k.chars)} 字` : fmt(k.totalTokens)}
-                  </span>
+                  </Text>
                 </div>
-                <div className="mt-1 text-[11px] text-ink-800/55">
+                <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 11 }}>
                   {k.kind === 'tts'
                     ? `${fmt(k.requests)} 次${k.totalTokens ? ` · ${fmt(k.totalTokens)} tokens` : ' · 按字符计费'}`
                     : `入 ${fmt(k.inputTokens)} · 出 ${fmt(k.outputTokens)} · ${fmt(k.requests)} 次`}
-                </div>
+                </Text>
                 {k.missingUsage > 0 && (
-                  <div className="mt-1 text-[10px] text-amber-600">
+                  <Text type="warning" style={{ display: 'block', marginTop: 2, fontSize: 10 }}>
                     {fmt(k.missingUsage)} 次上游未返回 usage
-                  </div>
+                  </Text>
                 )}
               </div>
             ))}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* 每日趋势 */}
       {data && range !== 'today' && data.daily.some((d) => d.requests > 0) && (
-        <div className="glass rounded-2xl p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold text-ink-900 inline-flex items-center gap-1.5">
-              <Icon name="chart" size={18} />
-              每日趋势
-            </h3>
-            <span className="text-xs text-ink-800/50">悬停查看当天明细</span>
-          </div>
-          <div className="flex items-end gap-1 h-40">
-            {data.daily.map((d) => {
+        <Card
+          title={
+            <Space size={8}>
+              <BarChartOutlined />
+              <span>每日趋势</span>
+            </Space>
+          }
+          extra={
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              悬停查看当天明细
+            </Text>
+          }
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 160 }}>
+            {data.daily.map((d, i) => {
               const h = d.totalTokens > 0 ? Math.max(3, Math.round((d.totalTokens / dailyMax) * 100)) : 2;
-              const labelEvery = Math.max(1, Math.ceil(data.daily.length / 10));
-              const showLabel = data.daily.indexOf(d) % labelEvery === 0;
+              const showLabel = i % labelEvery === 0;
               return (
-                <div
+                <Tooltip
                   key={d.date}
-                  className="flex-1 min-w-0 flex flex-col items-center justify-end gap-1 h-full"
                   title={`${d.date} · ${fmt(d.totalTokens)} tokens · ${fmt(d.requests)} 次请求`}
                 >
                   <div
-                    className={`w-full rounded-t-lg ${
-                      d.totalTokens > 0
-                        ? 'bg-gradient-to-t from-sakura-300 to-sky2-400'
-                        : 'bg-white/50'
-                    }`}
-                    style={{ height: `${h}%` }}
-                  />
-                  {showLabel && (
-                    <span className="text-[9px] text-ink-800/45 whitespace-nowrap">{d.date.slice(5)}</span>
-                  )}
-                </div>
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      height: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      gap: 4,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        borderRadius: '6px 6px 0 0',
+                        height: `${h}%`,
+                        background:
+                          d.totalTokens > 0
+                            ? 'linear-gradient(180deg, #6E62B8 0%, #EFAFC6 100%)'
+                            : '#EDEFF6',
+                      }}
+                    />
+                    {showLabel && (
+                      <Text type="secondary" style={{ fontSize: 9, whiteSpace: 'nowrap' }}>
+                        {d.date.slice(5)}
+                      </Text>
+                    )}
+                  </div>
+                </Tooltip>
               );
             })}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* 分 Provider / 模型明细 */}
-      <div className="flex items-center justify-between">
-        <h3 className="font-semibold text-ink-900 inline-flex items-center gap-1.5">
-          <Icon name="db" size={18} />
-          分模型明细
-        </h3>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+        }}
+      >
+        <Space size={8}>
+          <DatabaseOutlined />
+          <Text strong style={{ fontSize: 15 }}>
+            分模型明细
+          </Text>
+        </Space>
         {data && (
-          <span className="text-xs text-ink-800/50">
+          <Text type="secondary" style={{ fontSize: 12 }}>
             更新于 {new Date(data.generatedAt).toLocaleTimeString()}
-          </span>
+          </Text>
         )}
       </div>
 
-      {loading && !data && <div className="glass rounded-2xl p-8 text-center text-sm text-ink-800/50">统计加载中…</div>}
-
-      {!loading && !hasData && (
-        <div className="glass rounded-2xl p-10 text-center">
-          <div className="text-sakura-400 flex justify-center mb-3"><Icon name="chart" size={40} /></div>
-          <div className="text-sm font-medium text-ink-900">这个时间段还没有调用记录</div>
-          <p className="mt-1 text-xs text-ink-800/55">
-            统计从本版本上线后开始记录，历史调用不会补记。聊天、识图、记忆向量和语音合成都会计入。
-          </p>
-        </div>
+      {loading && !data && (
+        <Card>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              padding: 24,
+            }}
+          >
+            <Spin />
+            <Text type="secondary">统计加载中…</Text>
+          </div>
+        </Card>
       )}
 
-      {hasData && (
-        <div className="space-y-4">
-          {data!.providers.map((p) => (
-            <div key={p.id} className="glass rounded-2xl p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-semibold text-ink-900 truncate">{p.name}</div>
-                  <div className="mt-0.5 text-[11px] text-ink-800/50 truncate">
+      {!loading && !hasData && (
+        <Card>
+          <Empty description="这个时间段还没有调用记录">
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              统计从本版本上线后开始记录，历史调用不会补记。聊天、识图、记忆向量和语音合成都会计入。
+            </Text>
+          </Empty>
+        </Card>
+      )}
+
+      {data && hasData && (
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          {data.providers.map((p) => (
+            <Card
+              key={p.id}
+              title={
+                <div style={{ minWidth: 0 }}>
+                  <Text strong style={{ display: 'block' }}>
+                    {p.name}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
                     {p.id}
                     {p.protocol ? ` · ${p.protocol}` : ''}
-                  </div>
+                  </Text>
                 </div>
-                <div className="text-right shrink-0">
-                  <div className="text-lg font-bold text-ink-900">{compact(p.totals.totalTokens)}</div>
-                  <div className="text-[11px] text-ink-800/50">
+              }
+              extra={
+                <div style={{ textAlign: 'right' }}>
+                  <Text strong style={{ display: 'block', fontSize: 16 }}>
+                    {compact(p.totals.totalTokens)}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
                     tokens · {fmt(p.totals.requests)} 次请求
                     {p.totals.chars > 0 ? ` · ${fmt(p.totals.chars)} 字语音` : ''}
-                  </div>
+                  </Text>
                 </div>
-              </div>
-
-              <div className="mt-3 space-y-2">
-                {p.models.map((m) => (
-                  <div key={m.model} className="rounded-xl bg-white/50 border border-white/70 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-ink-900 break-all">{m.model}</span>
-                      <span className="text-xs text-ink-800/60">
-                        {m.totals.totalTokens > 0
-                          ? `${fmt(m.totals.totalTokens)} tokens`
-                          : m.totals.chars > 0
-                            ? `${fmt(m.totals.chars)} 字语音`
-                            : `${fmt(m.totals.requests)} 次请求`}
-                      </span>
-                    </div>
-                    <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                      {m.kinds.map((k) => (
-                        <div key={k.kind} className="rounded-lg bg-white/60 px-2.5 py-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className={`chip ${KIND_META[k.kind].cls}`}>{KIND_META[k.kind].label}</span>
-                            <span className="text-xs font-semibold text-ink-900">
-                              {k.kind === 'tts' ? `${fmt(k.chars)} 字` : fmt(k.totalTokens)}
-                            </span>
-                          </div>
-                          <div className="mt-1 text-[10px] text-ink-800/55">
-                            {k.kind === 'tts'
-                              ? `${fmt(k.requests)} 次${k.totalTokens ? ` · ${fmt(k.totalTokens)} tokens` : ''}`
-                              : `入 ${fmt(k.inputTokens)} · 出 ${fmt(k.outputTokens)} · ${fmt(k.requests)} 次`}
-                          </div>
-                          {k.missingUsage > 0 && (
-                            <div className="mt-0.5 text-[10px] text-amber-600">
-                              {fmt(k.missingUsage)} 次未返回 usage
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+              }
+            >
+              <Table<UsageModelReport>
+                dataSource={p.models}
+                columns={MODEL_COLUMNS}
+                rowKey="model"
+                size="small"
+                pagination={false}
+                scroll={{ x: 720 }}
+                expandable={{
+                  rowExpandable: (m) => m.kinds.length > 0,
+                  expandedRowRender: renderKindDetails,
+                }}
+                locale={{
+                  emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无模型数据" />,
+                }}
+              />
+            </Card>
           ))}
-        </div>
+        </Space>
       )}
 
       {hasData && !hasAnyUsage(data!.totals) && (
-        <div className="text-center text-xs text-ink-800/45">该时间段只有请求记录，上游没有返回 Token 数。</div>
+        <Text type="secondary" style={{ textAlign: 'center', fontSize: 12 }}>
+          该时间段只有请求记录，上游没有返回 Token 数。
+        </Text>
       )}
 
-      <p className="text-[11px] leading-relaxed text-ink-800/45">
+      <Text type="secondary" style={{ fontSize: 11, lineHeight: 1.8 }}>
         说明：Token 总数只汇总上游返回的 usage；未返回 usage 的调用会计入「未返回」次数，不会用字数估算。
-        语音合成按字符单独统计，不混进 Token；MiMo 如果返回 usage，也会记在该模型下。不同 Provider 即使模型同名也分开显示。
-      </p>
+        语音合成按字符单独统计，不混进 Token；MiMo 如果返回 usage，也会记在该模型下。不同 Provider
+        即使模型同名也分开显示。
+      </Text>
     </div>
   );
 }
@@ -305,19 +451,34 @@ function SummaryCard({
   icon,
   label,
   value,
-  accent,
 }: {
   icon: 'chart' | 'cpu' | 'sparkles' | 'bubble';
   label: string;
   value: string;
-  accent: string;
 }) {
   return (
-    <div className="glass rounded-2xl p-5 relative overflow-hidden">
-      <div className={`absolute -top-8 -right-8 w-28 h-28 rounded-full bg-gradient-to-br ${accent} opacity-40 blur-2xl`} />
-      <div className="mb-1 text-sakura-500"><Icon name={icon} /></div>
-      <div className="text-xs text-ink-800/60">{label}</div>
-      <div className="mt-1 text-lg font-bold text-ink-900 truncate">{value}</div>
-    </div>
+    <Card styles={{ body: { padding: 20 } }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+        <span style={{ color: '#EFAFC6', display: 'inline-flex' }}>
+          <Icon name={icon} size={20} />
+        </span>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {label}
+        </Text>
+        <Text
+          strong
+          title={value}
+          style={{
+            fontSize: 16,
+            display: 'block',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {value}
+        </Text>
+      </div>
+    </Card>
   );
 }
