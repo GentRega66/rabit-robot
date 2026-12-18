@@ -248,9 +248,9 @@ client/src/
 | # | 阻塞/风险 | 状态 | 处理方案 |
 | --- | --- | --- | --- |
 | 1 | 未提交 WIP 与重构文件重叠（App/api/Config/Usage/package-lock） | ✅ 已解决 | 先提交 WIP，再重构 |
-| 2 | `Config.tsx`（3766 行）单文件重构工作量大、易引入类型错误 | ⚠️ 跟踪中 | 单批处理 + `tsc -b` 强校验；必要时拆分子组件 |
-| 3 | AntD 与 Tailwind preflight 冲突 | ⚠️ 跟踪中 | 不引入 antd reset.css，仅用组件级 CSS-in-JS |
-| 4 | 双态路由（Manager/子机器人）迁移后导航错位 | ⚠️ 跟踪中 | 保持 `shellPrefix`/`rootPath` 逻辑，Menu `selectedKeys` 由路由推导 |
+| 2 | `Config.tsx`（3766 行）单文件重构工作量大、易引入类型错误 | ✅ 已解决 | 单批处理 + `tsc` 强校验，最终 0 类型错误 |
+| 3 | AntD 与 Tailwind preflight 冲突 | ✅ 已解决 | 不引入 antd reset.css，仅用组件级 CSS-in-JS，构建通过 |
+| 4 | 双态路由（Manager/子机器人）迁移后导航错位 | ✅ 已解决 | 保持 `shellPrefix`/`rootPath` 逻辑，Menu `selectedKeys` 由路由推导，冒烟验证通过 |
 | 5 | 免费模型额度可能耗尽触发付费模型接管 | ℹ️ 提示 | 属预期行为，按结果继续验收 |
 | 6 | `.qoder/` 知识库导出目录被误提交 | ✅ 已解决 | 加入 `.gitignore` |
 
