@@ -14,7 +14,7 @@ import { logger } from './logger.js';
  * 用途只区分协议层能明确知道的：对话 / 识图 / 向量 / 语音合成。
  * 数据按本地日期落盘到 data/usage.json，重启不丢。
  */
-export type UsageKind = 'chat' | 'vision' | 'embedding' | 'tts';
+export type UsageKind = 'chat' | 'vision' | 'embedding' | 'tts' | 'image';
 
 export interface UsageTotals {
   inputTokens: number;
@@ -228,7 +228,7 @@ export interface UsageReport {
   daily: UsageDayReport[];
 }
 
-const KIND_ORDER: UsageKind[] = ['chat', 'vision', 'embedding', 'tts'];
+const KIND_ORDER: UsageKind[] = ['chat', 'vision', 'embedding', 'tts', 'image'];
 
 function cutoffOf(range: UsageRange): string | null {
   if (range === 'today') return today();

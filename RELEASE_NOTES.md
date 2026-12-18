@@ -4,6 +4,51 @@
 
 ---
 
+## v0.4.3（2026-12-18）
+
+这个版本的核心是**三件事**：让机器人能**真的 AI 生图**、让**表情包二进制直传**（QQ 不接受 multipart）、以及**宿主残留进程三重防护**——因为手动起了 `node dist/index.js` 忘了停，跟容器里的 bot 绑同一个 QQ AppID，反复导致同一句话被处理两次、图发出去了 LLM 还说"我不能出图"。
+
+### 一、AI 生图插件（image-gen）
+
+- **不用正则做意图判断**，改为 LLM（`ctx.complete`）判定 `{wantImage: bool, prompt: 优化后的英文}`：正则永远追不上"出一张"、"给我整个"、"画风好画"的自然语言表达，LLM 能正确区分"真的要图"和"聊天里提了画字"。system prompt 同时要求 LLM 把中文描述翻成英文、补全 `masterpiece / best quality / highly detailed` 等画质词，文生图模型效果显著好。
+- **粗筛 + 精判**：先用极宽松关键词（含「画/图/生/生成/draw/image」任一字样）做前置粗筛，没命中直接 return null 零开销；命中了才打 LLM 精判，避免每条消息都消耗 token。
+- **safe 关键词双保险**：LLM prompt 里要求加 `sfw / safe / wholesome / no nsfw`，同时 `enforceSafe()` 在发送前强制追加（contains 检测避免重复），防止 gpt-image-2.6-flare 生成过度暴露的图。
+- **wantImage=true 但跑不起来时 return true 拦截**：不想让 LLM 管线接着说"我还不能出图"污染对话（氖喵没配 image provider 时），静默吞掉，有 provider 的兄弟机器人处理。
+- **文案不泄漏内部信息**：不管成功/失败/没 provider/超时，用户只看到通用反馈——`好嘞~ 马上给你画出来 🎨`、`画失败了，再试一次吧~`，不暴露中转站、模型名、prompt 内容、错误堆栈。
+
+### 二、表情包二进制直传 + 素材库备份加固
+
+- **QQ 网关不接受 multipart 富媒体**：实测 `multipart/form-data POST /v2/groups/{id}/files` 会被网关以 `40093007 富媒体文件下载失败` 拒掉，所有失败的 multipart 代码删掉，只留 base64 JSON 直传：`POST /v2/groups/{id}/files` body 是 `{ file_type, file_name, file_data: buf.toString('base64'), srv_send_msg: false }`，返回 `file_info` 后用 `/v2/groups/{id}/messages msg_type=7` 发送。
+- **素材库 backupLocal() 根因修复**：旧条件 `storage.type === 'local' && publicBaseUrl`，但两个 config 的 `publicBaseUrl` 都是空字符串——**200 条老素材从未被备份过**。改成只看 `storage.type === 'local'`，老素材首次使用时 `ensureLocalBuffer()` 会自动补备份（QQ 图链没过期就能救回来）。
+- **QQ `channelId` 在群里是空字符串**：`qq-adapter` 把 QQ 群消息的 `group_openid` 塞进 `channelId` 吗？不，`group_openid` 是独立字段，`channelId` 在群聊里始终为空。image-gen 插件里必须用 `targetOf(msg) = groupOpenid || channelId || userId` 兜底，否则 `POST /v2/groups//files` 变成双斜杠报 404。
+
+### 三、群聊 replyMessageId + msg_seq 40054005
+
+- QQ 对同一个 `replyMessageId` 的回复，不管 seq 递增不递增，都可能被判定"该消息已回复过"。image-gen 里先 `sendReply("好嘞~")`（带 replyMessageId）、后 `sendImageBuffer`（也带 replyMessageId）会触发 `40054005 消息被去重`。修法：图片**不传 replyMessageId**，作为主动消息发到群里，跟文字回复解耦。
+
+### 四、插件 dispatch 锁顺序修正
+
+- **旧代码**：`tryAcquire(key, 'plugin')` 在 dispatch 之前调用 → 抢到锁但插件返回 null（消息不是命令）时，锁窗口 5 秒白白耗掉 → 同群后续消息被另一个进程白白挡掉。
+- **新代码**：先 dispatch，**只在 hit=true 时才 tryAcquire**。命中了才标记"这个群已被插件处理"，没命中就不占锁窗口，继续正常 replyGate 管线。
+
+### 五、should-reply-llm 15s 超时
+
+- 判定模型（gac/gpt-6-sol 等）偶尔卡 30-490 秒，整个消息队列堆住。加 `Promise.race(timeout)`，超时直接 SKIP，不阻塞后续消息。
+
+### 六、Docker 三重防残留
+
+四次 session 三次踩"手动起了 `node dist/index.js` 忘了停"的坑——残留进程跟容器绑同一个 QQ AppID、收同群消息、但旧代码正则没命中生图意图 → replyGate keyword 命中 → LLM 接话"我还不能出图"。
+
+| 层级 | 文件 | 作用 |
+| --- | --- | --- |
+| L1 宿主 pre-check | `scripts/up.sh` | `pgrep` 扫所有 node dist/index.js → 逐个看 cwd 是不是 New Bot → kill -9；再 `docker compose down` 停旧容器，最后 `build && up -d`；支持 `rebuild`（--no-cache）和 `start`（只 up）两种模式 |
+| L2 容器 healthcheck | `scripts/healthcheck.sh` | 除了 wget `/api/stats`，还 ps 检查 node 进程数（>4 时 warn）；healthcheck test 从 wget 单命令换成 `/app/healthcheck.sh` |
+| L3 互信 | `RABBIT_SHARED_DEDUP_DIR` | 氖喵 ENV 里显式设 `/app/data`，两个进程共享锁目录，宿主残留进程没这个 ENV，锁永远撞不上 |
+
+> 残留进程的真正威胁不是"消息重复"，而是**旧代码跟新代码同时跑**——旧 image-gen 是正则匹配，新的是 LLM 判定；旧引擎可能没插件 dispatch 锁；旧 config 可能没生图 provider。宿主残留进程每次都是**最老那版代码**，导致你在容器里改了又改，群里还是出旧 bug。
+
+---
+
 ## v0.4.2（2026-12-17）
 
 这个版本的核心是**「重复消息彻底收口」**——把多机器人同时跑在同一群里反复出现的重复回复、重复提醒、语音发不出去，从"多处打补丁"收敛成一套确定性的去重体系；顺带修好了潜水机器人"每句必回"和判定卡死拖垮消息队列的问题。

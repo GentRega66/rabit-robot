@@ -2,7 +2,7 @@
 
 一个跑在 **QQ 官方机器人协议** 上的可扩展聊天机器人，自带二次元风 Web 控制台、长期记忆、情绪状态、主动搭话、语音回复和插件系统。
 
-当前版本：**0.4.2**（见 [VERSION](./VERSION)）
+当前版本：**0.4.3**（见 [VERSION](./VERSION)）
 
 - 🐧 QQ 群 / 频道机器人（官方 WebSocket 网关）
 - 🚀 多机器人启动页（选择 / 新增机器人，各自独立配置与记忆，子机器人默认从 7801 起分配端口）
@@ -29,7 +29,10 @@
 - 🎨 自绘 SVG 二次元图标 + 粉蓝主题控制台，保存即热重载
 - 🚨 人格自成长保护：自我边界段防角色名昵称漂移（如群友叫"春困"不会让机器人说自己困）、禁止编造生理状态（困/累/饿/想睡觉）
 - 🛡 消息队列刷屏修复：按会话串行处理、多条消息自动合并为单条上下文，消息密集时不再刷屏、也减少 LLM 调用次数
-- 🤝 **跨 Engine 群事件去重**：多机器人（如爱弥斯 + 大肥鱼）同时监听同一群时，plugin 响应 / 复读附和 / 正常 LLM 回复三条管线全部 5 秒窗口跨进程去重，共享 JSON 锁文件协调；被 `@` 时保留各自回复
+- 🤝 **跨 Engine 群事件去重**：多机器人（如爱弥斯 + 氖喵）同时监听同一群时，plugin 响应 / 复读附和 / 正常 LLM 回复三条管线全部原子锁文件协调；被 `@` 时保留各自回复
+- 🎨 **AI 生图插件（image-gen）**：LLM 做意图判断 + prompt 优化（自动翻英文、补风格/画质词）、二进制直传 QQ 群、强制 safe 关键词防 NSFW；无 provider / API 失败静默降级，不泄漏内部配置
+- 🖼 **表情包二进制直传 + 素材库备份加固**：QQ 网关不接受 multipart 富媒体，统一改成 base64 JSON `file_data`；素材库 `backupLocal()` 去掉永远 false 的 `publicBaseUrl` 条件，老素材首次使用自动补备份
+- 🛡 **Docker 三重防残留**：宿主 `scripts/up.sh`（`docker compose up` 前自动 kill 残留 node 进程）+ 容器 `healthcheck.sh`（监控 node 进程数）+ compose healthcheck 换自定义脚本
 - 🎯 **回复不再拆段连发**：不管 structured 还是 emergent，一条回复就是一条消息，不会被短标点拆成两条看起来像重复
 - 😴 情绪状态机疲惫系数下调：衰减半衰期 4h→2h，困倦门槛 70→85，默认基线 15→5，夜活跃群里不再频繁"困"
 - 🔒 **跨进程去重加固**：锁文件从 read-check-write 改为 `fs.openSync('wx')` 原子创建（O_EXCL），彻底消除 TOCTOU 竞态；回复锁窗口 30s + 发送层内容锁 60s + `msg_seq` 全局自增，覆盖同句重复、语音 40054005 重发、提醒刷屏等四条重复根因
@@ -547,13 +550,16 @@ npm run start        # 启动后端（默认 7788）
 
 ### 8.1 Docker 部署
 
-仓库自带 `Dockerfile`（多阶段构建）和 `docker-compose.yml`：
+仓库自带 `Dockerfile`（多阶段构建）和 `docker-compose.yml`。推荐用 [scripts/up.sh](./scripts/up.sh) 启动——它会在 `docker compose up` 前自动 kill 宿主残留的 `node dist/index.js`（四次 session 三次踩这个坑）：
 
 ```bash
-docker compose up -d --build    # 构建并启动
-docker compose logs -f          # 看日志
-docker compose restart          # 改完 config.local.yaml 后重启
-docker compose down             # 停止（数据保留在宿主机）
+bash scripts/up.sh           # 日常：build + up（自动 pre-check + 停旧容器）
+bash scripts/up.sh rebuild   # 彻底：--no-cache rebuild + up
+bash scripts/up.sh start     # 只 up，不 rebuild
+
+docker compose logs -f       # 看日志
+docker compose restart       # 改完 config.local.yaml 后重启
+docker compose down          # 停止（数据保留在宿主机）
 ```
 
 访问 `http://localhost:7788/`。默认映射：
@@ -572,7 +578,7 @@ docker compose down             # 停止（数据保留在宿主机）
 | `./server/data` | `/app/data` | 记忆 / 情绪 / 群配置 / 知识库 / 媒体库 |
 | `./server/bots` | `/app/server/bots` | 每个子机器人的配置与数据（含密钥，已 gitignore） |
 
-容器启动时会先等端口可用并做 `/api/stats` 健康检查；镜像内已为 `better-sqlite3` 重新编译原生绑定。
+容器启动时会先等端口可用，`/app/healthcheck.sh` 除了检查 `/api/stats` 能通，还会监控容器内 node 进程数（>4 时 warn，防异常多开）；镜像内已为 `better-sqlite3` 重新编译原生绑定。
 
 ### 8.2 macOS 常驻（launchd）
 
@@ -658,10 +664,11 @@ rabbit-robot/
 
 ## 10. 版本
 
-当前版本 **0.4.2**，版本号记录在根目录 [VERSION](./VERSION)。
+当前版本 **0.4.3**，版本号记录在根目录 [VERSION](./VERSION)。
 
 | 版本 | 日期 | 主要内容 |
 | --- | --- | --- |
+| 0.4.3 | 2026-12-18 | AI 生图插件（LLM 意图判断 + prompt 优化 + safe 关键词）、表情包二进制直传 QQ（base64 JSON file_data，multipart 被 QQ 网关拒）、素材库 backupLocal 去掉永远 false 的 publicBaseUrl 条件 + ensureLocalBuffer 老素材自动补备份、replyGate 外向性 factor 双路径兼容（extroversion 从顶层读）、should-reply-llm 15s 超时 + SKIP、插件 dispatch 锁顺序修正（先 dispatch 后 tryAcquire，防普通聊天消息白占锁窗口）、群聊 sendImageBuffer 必须传 groupOpenid（channelId 在群里是空字符串）、Docker 三重防残留（scripts/up.sh + healthcheck.sh + compose 自定义 healthcheck） |
 | 0.4.2 | 2026-12-17 | 跨进程去重加固（原子锁文件 + 30s 回复锁 + 60s 发送内容锁 + msg_seq 全局自增）、QQ 群消息 raw.id 复用修复、提醒三层去重、工具协议泄漏拦截、接话闸门外向性 factor 修复与轨迹日志、判定 15s 超时保护、代码可读性增强 |
 | 0.4.1 | 2026-12-14 | 跨 Engine 群事件去重、游戏知识库 25 篇、回复不再拆段、情绪疲惫系数下调 |
 | 0.4.0 | 2026-12-14 | 人格自成长模式（emergent）：极简 prompt 让模型从记忆里自然长出人格，与结构化共存；自我边界防昵称漂移；Mem0 不再存机器人自己的话；Docker 内置 git+openssh；帮助菜单动态化；what-to-eat 严格触发词；子机器人消息队列刷屏修复；群级 emergentPersona 覆盖；Git 同步按模式恢复 |

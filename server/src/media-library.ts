@@ -18,7 +18,8 @@ import type { MediaConfig, MediaItem } from './types.js';
 
 const DEFAULT_FILE = () => path.join(DATA_DIR, 'media-library.json');
 const MEDIA_DIR = () => path.join(DATA_DIR, 'media');
-const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
+/** 图片统一上限：QQ 富媒体二进制直传要求 ≤5MB，收集/复用都按这个卡 */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /** 中文按双字切分，做相似度匹配（无需 embedding，零成本） */
 function bigrams(s: string): Set<string> {
@@ -105,8 +106,8 @@ export class MediaLibrary {
       this.items = this.items.slice(0, cfg.librarySize);
     }
     this.persist();
-    // 自建公网模式才需要本地备份（S3 模式由对象存储托管）
-    if (cfg.storage?.type === 'local' && cfg.publicBaseUrl) void this.backupLocal(item);
+    // 自建/本地存储一律留一份本地备份：发送走「二进制直传」，不依赖公网地址和图链有效期
+    if ((cfg.storage?.type ?? 'local') === 'local') void this.backupLocal(item);
     return item;
   }
 
@@ -138,6 +139,51 @@ export class MediaLibrary {
     this.persist();
   }
 
+  /**
+   * 读取本地备份的图片二进制（用于「二进制直传」，不依赖公网 URL）。
+   * QQ 单个文件上限 5MB，超过返回 null，由调用方退回 URL 方式。
+   */
+  localBuffer(item: MediaItem): { data: Buffer; fileName: string } | null {
+    if (!item.localFile) return null;
+    const file = path.join(MEDIA_DIR(), item.localFile);
+    try {
+      const st = fs.statSync(file);
+      if (!st.size || st.size > MAX_IMAGE_BYTES) return null;
+      return { data: fs.readFileSync(file), fileName: item.localFile };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 拿到可直接二进制上传的图片数据。
+   * 优先用本地备份；老素材没有备份时现场拉一次并落盘（URL 还没过期就能救回来）。
+   */
+  async ensureLocalBuffer(item: MediaItem): Promise<{ data: Buffer; fileName: string } | null> {
+    const local = this.localBuffer(item);
+    if (local) return local;
+    if (!item.url) return null;
+    try {
+      const res = await fetch(item.url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_IMAGE_BYTES) throw new Error('图片超过 5MB 上限');
+      const ext = (res.headers.get('content-type') ?? '').includes('gif')
+        ? 'gif'
+        : (item.url.match(/\.(png|jpe?g|gif|webp)/i)?.[1]?.toLowerCase() ?? 'jpg');
+      fs.mkdirSync(MEDIA_DIR(), { recursive: true });
+      const name = `${item.id}.${ext}`;
+      fs.writeFileSync(path.join(MEDIA_DIR(), name), buf);
+      item.localFile = name;
+      this.persist();
+      logger.info(`[media] 已为老素材 ${item.id} 补建本地备份`);
+      return { data: buf, fileName: name };
+    } catch (e: any) {
+      logger.debug(`[media] 拉取图片失败（退回 URL 方式）：${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   /** 实际可用于发送的地址：优先本地静态地址，否则原始 URL */
   sendUrl(item: MediaItem, cfg: MediaConfig): string {
     if (item.localFile && cfg.publicBaseUrl) {
@@ -155,7 +201,7 @@ export class MediaLibrary {
       const res = await fetch(item.url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > MAX_DOWNLOAD_BYTES) throw new Error('图片过大');
+      if (buf.length > MAX_IMAGE_BYTES) throw new Error('图片超过 5MB 上限');
       const ext = (res.headers.get('content-type') ?? '').includes('gif')
         ? 'gif'
         : (item.url.match(/\.(png|jpe?g|gif|webp)/i)?.[1]?.toLowerCase() ?? 'jpg');

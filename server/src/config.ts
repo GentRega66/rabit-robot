@@ -221,6 +221,8 @@ export const schema = z.object({
     urlTtlHours: z.number().min(1).max(720).default(24),
     publicBaseUrl: z.string().default(''),
     maxPerReply: z.number().min(0).max(4).default(2),
+    /** 文字 + 图片合并成一条 Markdown 消息发送 */
+    inlineWithText: z.boolean().default(true),
     /** 图片存储：local=自建公网，s3=S3 兼容对象存储 */
     storage: z.object({
       type: z.enum(['local', 's3', 'oss']).default('local'),
@@ -249,6 +251,7 @@ export const schema = z.object({
     urlTtlHours: 24,
     publicBaseUrl: '',
     maxPerReply: 2,
+    inlineWithText: true,
     storage: {
       type: 'local',
       endpoint: '',

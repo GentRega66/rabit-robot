@@ -153,6 +153,18 @@ export class NewBotEngine {
         }
         throw new Error('所有模型均不可用');
       },
+      // 插件直接发二进制图片到 QQ（生图用）
+      sendImageBuffer: async (channelId, buffer, fileName, opts) => {
+        return this.qq.sendMediaBuffer(
+          channelId,
+          buffer,
+          fileName,
+          !!opts?.dm,
+          opts?.replyMessageId,
+          nextReplySeq(),
+          1,
+        );
+      },
     };
 
     // 挂一个动态 getter：每次访问都返回当前已加载的插件列表
@@ -468,13 +480,20 @@ export class NewBotEngine {
     this.noteUserForMemory(key, msg);
 
     // ===== 3. 插件优先（插件拦截了就不再走默认管线） =====
-    // 跨 engine 去重：同一个群的插件响应（help/what-to-eat/hell-joke 等）
-    // 两个机器人都在监听同一群消息时，5 秒内只让一个触发
-    if (!tryAcquire(key, 'plugin')) {
-      logger.debug(`[engine] 插件去重跳过（群内另一个机器人刚处理过）`);
-    } else {
-      const hit = await this.plugins.dispatch(msg, this.ctx);
-      if (hit) return;
+    // 跨 engine 去重：同一个群的插件响应（help/what-to-eat/hell-joke/生图 等）
+    // 两个机器人都在监听同一群消息时，5 秒内只让一个触发。
+    //
+    // ⚠️ 之前的 bug：tryAcquire 在 dispatch 之前调用 → 抢到锁但插件全返回 null
+    // （消息不是命令）时，锁依然被持有 → 同群后续消息被另一个进程白白挡掉。
+    // 正确顺序：先 dispatch，只在插件真拦截成功时才标记锁。
+    const hit = await this.plugins.dispatch(msg, this.ctx);
+    if (hit) {
+      if (!tryAcquire(key, 'plugin')) {
+        // 极罕见竞态：另一个进程刚好也拦截了同一条命令 → 去重掉我们这一次
+        logger.debug(`[engine] 插件拦截了消息，但跨进程去重锁被他人持有，本次跳过`);
+        return;
+      }
+      return;
     }
 
     // ===== 4. 消息节奏控制 =====
@@ -1054,24 +1073,45 @@ export class NewBotEngine {
       return true;
     };
 
+    // 把图片 token 解析成可公网访问的 URL（表情包走素材库）
+    const resolveImage = (token: string): { url: string; stickerId: string } => {
+      const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
+      const it = stickerId ? this.mediaLibrary.get(stickerId) : undefined;
+      const url = stickerId ? (it ? this.mediaLibrary.sendUrl(it, mediaCfg) : '') : token;
+      return { url, stickerId };
+    };
+
     const sendImages = async () => {
       for (let j = 0; j < images.length; j++) {
         await sleep(300);
-        const token = images[j];
-        const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
-        const url = stickerId
-          ? (() => {
-              const it = this.mediaLibrary.get(stickerId);
-              return it ? this.mediaLibrary.sendUrl(it, mediaCfg) : '';
-            })()
-          : token;
-        if (!url) continue;
+        const { url, stickerId } = resolveImage(images[j]);
+        // 表情包优先走「二进制直传」：本地备份直接上传，不依赖公网 URL，也不会因图链过期失败
+        const item = stickerId ? this.mediaLibrary.get(stickerId) : undefined;
+        const local = item ? await this.mediaLibrary.ensureLocalBuffer(item) : null;
         try {
-          if (reply.dm) {
-            await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
-          } else {
-            await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
+          let ok = false;
+          if (local) {
+            ok = await this.qq.sendMediaBuffer(
+              reply.channelId,
+              local.data,
+              local.fileName,
+              !!reply.dm,
+              reply.replyMessageId,
+              nextReplySeq(),
+              1,
+            );
           }
+          if (!ok && url) {
+            // 远程图片先探一下大小：QQ 二进制直传要求 ≤5MB，超限直接跳过
+            if (await isImageTooLarge(url)) {
+              logger.warn(`[media] 图片超过 5MB 上限，跳过发送`);
+              continue;
+            }
+            ok = reply.dm
+              ? await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq())
+              : await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
+          }
+          if (!ok) continue;
           this.mediaSentToday.count++;
           if (stickerId) this.mediaLibrary.markUsed(stickerId);
           logger.info(`[media] 已发送${stickerId ? `表情包 ${stickerId}` : '图片'}`);
@@ -1079,6 +1119,25 @@ export class NewBotEngine {
           logger.warn(`[media] 发图失败（跳过）：${e?.message ?? e}`);
         }
       }
+    };
+
+    // 图文合并成一条：文字 + 图片放进同一条 Markdown 消息（QQ 群聊已对所有机器人开放）
+    // 任何一张图没有公网 URL（本地文件又没配 publicBaseUrl）就整体退回老链路，避免丢图
+    const sendCombined = async (): Promise<boolean> => {
+      if (!text || !images.length) return false;
+      const resolved = images.map(resolveImage);
+      if (resolved.some((r) => !/^https?:\/\//i.test(r.url))) return false;
+      if (await Promise.all(resolved.map((r) => isImageTooLarge(r.url))).then((x) => x.some(Boolean))) {
+        logger.warn('[media] 有图片超过 5MB，改走分开发送（超限图会被跳过）');
+        return false;
+      }
+      const md = `${text}\n\n${resolved.map((r) => `![图片](${r.url})`).join('\n')}`;
+      const ok = await this.qq.sendMarkdown(reply.channelId, md, reply.replyMessageId, nextReplySeq());
+      if (!ok) return false;
+      this.mediaSentToday.count += resolved.length;
+      resolved.forEach((r) => r.stickerId && this.mediaLibrary.markUsed(r.stickerId));
+      logger.info(`[media] 图文合并发送成功（${resolved.length} 张图）`);
+      return true;
     };
 
     // 先合成语音：成功就只发语音，不再发文字（图片仍照常发）
@@ -1113,7 +1172,10 @@ export class NewBotEngine {
       return await sendSegments();
     }
 
-    // 没有语音：正常发文字，再补图片
+    // 没有语音：图文能合并就一条发完，否则正常发文字、再补图片
+    if (!reply.dm && mediaCfg.enabled && mediaCfg.inlineWithText && text && images.length) {
+      if (await sendCombined()) return true;
+    }
     const allOk = await sendSegments();
     if (allOk && images.length) await sendImages();
     return allOk;
@@ -1135,6 +1197,21 @@ let replySeqCounter = 0;
 function nextReplySeq(): number {
   replySeqCounter = (replySeqCounter % 90) + 1;
   return replySeqCounter;
+}
+
+/**
+ * 远程图片是否超过 QQ 二进制直传的 5MB 上限。
+ * 用 HEAD 探 Content-Length；探测失败或拿不到长度时放行，交给 QQ 侧校验。
+ */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+async function isImageTooLarge(url: string): Promise<boolean> {
+  try {
+    const r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+    const len = Number(r.headers.get('content-length') ?? 0);
+    return len > MAX_IMAGE_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 /**

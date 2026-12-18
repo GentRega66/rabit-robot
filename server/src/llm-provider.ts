@@ -607,6 +607,89 @@ async function chatGemini(p: LLMProvider, opts: ChatOptions): Promise<RawCall> {
 }
 
 // ============ embeddings（目前只有 OpenAI 协议支持 discover 后的 embedding model 选择） ============
+// ============ 文生图 ============
+/**
+ * 文生图：调 /images/generations，返回 base64 buffer + 文件名。
+ * 只走 openai-chat 协议（OpenAI-compatible 中转站的标准 endpoint）。
+ */
+export interface ImageGenOpts {
+  size?: '256x256' | '512x512' | '1024x1024' | '1024x1792' | '1792x1024';
+  quality?: 'standard' | 'hd';
+  /** 超时毫秒，默认 60s（生图通常比 chat 慢得多） */
+  timeoutMs?: number;
+}
+
+export interface ImageGenResult {
+  buffer: Buffer;
+  fileName: string;
+  /** 原始返回 URL（如果有的话） */
+  url?: string;
+}
+
+/** 从 providers 列表里找第一个有 image capability 的 provider */
+export function findImageProvider(providers: LLMProvider[]): { provider: LLMProvider; modelId: string } | null {
+  for (const p of providers) {
+    if (!p.apiKey) continue;
+    const m = p.models.find((x) => (x.capabilities ?? []).includes('image') || x.id.toLowerCase().includes('image') || x.id.toLowerCase().includes('dall'));
+    if (m) return { provider: p, modelId: m.id };
+  }
+  return null;
+}
+
+export async function generateImage(
+  provider: LLMProvider,
+  modelId: string,
+  prompt: string,
+  opts: ImageGenOpts = {},
+): Promise<ImageGenResult> {
+  if (provider.protocol !== 'openai-chat') {
+    throw new Error(`文生图暂不支持协议 ${provider.protocol}，请用 OpenAI-compatible provider`);
+  }
+  const url = `${provider.baseUrl.replace(/\/+$/, '')}/images/generations`;
+  const size = opts.size ?? '1024x1024';
+  const quality = opts.quality ?? 'standard';
+  const body: any = {
+    model: modelId,
+    prompt,
+    n: 1,
+    size,
+    quality,
+    response_format: 'b64_json',
+  };
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${provider.apiKey}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new Error(`${resp.status}: ${body.slice(0, 300)}`);
+  }
+  const json: any = await resp.json();
+  const data = json?.data?.[0];
+  if (!data) throw new Error(`生图返回为空: ${JSON.stringify(json).slice(0, 200)}`);
+
+  let buffer: Buffer;
+  let ext = 'png';
+  if (data.b64_json) {
+    buffer = Buffer.from(data.b64_json, 'base64');
+  } else if (data.url) {
+    // 退化成 URL 下载（有些中转站可能只给 URL）
+    const img = await fetch(data.url, { signal: AbortSignal.timeout(30_000) });
+    buffer = Buffer.from(await img.arrayBuffer());
+    ext = data.url.match(/\.(\w{2,5})(?:\?|$)/)?.[1] ?? 'png';
+  } else {
+    throw new Error(`生图返回既无 b64_json 也无 url: ${JSON.stringify(data).slice(0, 200)}`);
+  }
+
+  const fileName = `gen_${Date.now()}.${ext}`;
+  record(provider, modelId, 'image', null, { requests: 1 });
+  return { buffer, fileName, url: data.url };
+}
+
 export async function embed(p: LLMProvider, model: string, input: string | string[]): Promise<number[][]> {
   if (p.protocol !== 'openai-chat') {
     // Anthropic / Gemini 暂时不做，mem0 会 fallback 或报错

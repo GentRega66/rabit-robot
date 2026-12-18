@@ -118,6 +118,7 @@ const emptyConfig: BotConfig = {
     urlTtlHours: 24,
     publicBaseUrl: '',
     maxPerReply: 2,
+    inlineWithText: true,
     storage: {
       type: 'local' as const,
       endpoint: '',
@@ -2475,6 +2476,18 @@ function MediaTab({
               onChange={(e) => setMedia('publicBaseUrl', e.target.value)}
             />
           </Field>
+        </div>
+
+        <div className="mt-4">
+          <Checkbox
+            label="文字和图片合并成一条发送"
+            checked={m.inlineWithText}
+            onChange={(x) => setMedia('inlineWithText', x)}
+          />
+          <p className="text-xs text-ink-800/55 mt-1 ml-6">
+            开启后用 Markdown 图文消息一次发完（文字在上、图片在下）；关闭则先发文字、再逐张发图。
+            图片需要公网可访问的地址，本地素材请先配置上面的「公网地址」，否则会自动退回分开发送。
+          </p>
         </div>
 
         <div className="mt-6 border-t border-sakura-300/40 pt-5">

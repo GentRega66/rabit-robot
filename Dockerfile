@@ -57,6 +57,10 @@ RUN npm install --omit=dev \
 # data 目录：记忆/情绪/群配置/媒体库/TTSS 等持久化到宿主机
 RUN mkdir -p /app/data
 
+# 健康检查脚本：除了 HTTP API，还检查容器内 node 进程数（防多开）
+COPY scripts/healthcheck.sh /app/healthcheck.sh
+RUN chmod +x /app/healthcheck.sh
+
 EXPOSE 7788
 
 # tini 让容器内 spawn 的子进程能正常退出、不僵死

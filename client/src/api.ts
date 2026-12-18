@@ -206,6 +206,8 @@ export interface MediaConfig {
   urlTtlHours: number;
   publicBaseUrl: string;
   maxPerReply: number;
+  /** 文字 + 图片合并成一条 Markdown 消息发送 */
+  inlineWithText: boolean;
   storage: MediaStorageConfig;
 }
 
