@@ -2,6 +2,7 @@ import { Routes, Route, NavLink } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import Dashboard from './pages/Dashboard';
 import Config from './pages/Config';
+import MediaLibrary from './pages/MediaLibrary';
 import Plugins from './pages/Plugins';
 import Logs from './pages/Logs';
 import Groups from './pages/Groups';
@@ -22,6 +23,7 @@ const NAV_BASE: NavItem[] = [
   { to: 'dashboard', label: '仪表盘',    icon: 'home' },
   { to: 'bots',      label: '机器人',    icon: 'robot' },
   { to: 'usage',     label: '用量',      icon: 'chart' },
+  { to: 'media',     label: '表情包库',  icon: 'eye' },
   { to: 'groups',    label: '聊天管理',  icon: 'groups' },
   { to: 'memories',  label: '记忆管理',  icon: 'memories' },
   { to: 'knowledge', label: '知识库',    icon: 'kb' },
@@ -289,6 +291,7 @@ function DashboardRoutes({
       <Route path={paths('dashboard')} element={<Dashboard ws={wsRef.current} />} />
       <Route path={paths('bots')} element={<Bots />} />
       <Route path={paths('usage')} element={<Usage />} />
+      <Route path={paths('media')} element={<MediaLibrary />} />
       <Route path={paths('groups')} element={<Groups />} />
       <Route path={paths('memories')} element={<Memories />} />
       <Route path={paths('knowledge')} element={<Knowledge />} />

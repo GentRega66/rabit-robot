@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type BotConfig, type RunMode, type Persona, type PersonaMode, type EmergentPersona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder } from '../api';
+import { api, type BotConfig, type RunMode, type Persona, type PersonaMode, type EmergentPersona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder, type ImageGenConfig } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
 
 const defaultPersona: Persona = {
@@ -113,22 +113,11 @@ const emptyConfig: BotConfig = {
   media: {
     enabled: true,
     stickers: true,
-    maxPerDay: 8,
+    autoCollect: true,
+    stickerProbability: 0.3,
     librarySize: 200,
-    urlTtlHours: 24,
-    publicBaseUrl: '',
     maxPerReply: 2,
-    inlineWithText: true,
-    storage: {
-      type: 'local' as const,
-      endpoint: '',
-      region: '',
-      bucket: '',
-      accessKeyId: '',
-      secretAccessKey: '',
-      cdnBaseUrl: '',
-      keyPrefix: 'bot/media/',
-    },
+    image: { enabled: false, providerId: '', modelId: '', maxPerDay: 6, safeKeywords: 'sfw, safe, wholesome, no nsfw', llmJudge: true },
   },
   inner: {
     enabled: true,
@@ -181,7 +170,7 @@ const TABS: { id: TabId; label: string; icon: IconName; hint: (c: BotConfig) => 
   }},
   { id: 'vision',   label: '识图',     icon: 'eye', hint: (c) => (c.vision.enabled ? (c.vision.mode === 'native' ? '图片直传' : (c.vision.modelId || '跟随主模型')) : '未启用') },
   { id: 'tts',      label: '语音回复', icon: 'bubble', hint: (c) => (c.tts?.enabled ? `${c.tts.engine === 'fish' ? 'Fish Audio' : (c.tts.provider?.modelId || 'MiMo')} · ${Math.round((c.tts.probability ?? 0) * 100)}%` : '未启用') },
-  { id: 'media',    label: '媒体能力', icon: 'eye', hint: (c) => (c.media?.enabled ? (c.media.stickers ? `表情包 ${c.media.maxPerDay}/天` : '仅链接发图') : '未启用') },
+  { id: 'media',    label: '媒体能力', icon: 'eye', hint: (c) => (c.media?.enabled ? (c.media.stickers ? `表情包 ${Math.round((c.media.stickerProbability ?? 0) * 100)}%` : '仅链接发图') : '未启用') },
   { id: 'persona',  label: '人格',     icon: 'persona', hint: (c) => `${c.persona.name} · ${c.persona.traits.agreeableness}/10` },
   { id: 'mem0',     label: '记忆',     icon: 'memories', hint: (c) => (c.mem0.enabled ? '本地引擎就绪' : '未启用') },
   { id: 'interact', label: '互动',     icon: 'heart', hint: (c) => `${c.reply?.mode === 'active' ? '活跃' : '潜水'}${c.reply?.mode === 'active' ? '' : ` ${Math.round((c.reply?.probability ?? 0) * 100)}%`} · 情绪${c.mood.enabled ? '开' : '关'} · 主动搭话${c.proactive.enabled ? '开' : '关'}` },
@@ -2391,20 +2380,29 @@ function MediaTab({
   setMedia: <K extends keyof BotConfig['media']>(k: K, v: BotConfig['media'][K]) => void;
 }) {
   const m = cfg.media;
-  const st = m.storage ?? {
-    type: 'local' as const,
-    endpoint: '',
-    region: '',
-    bucket: '',
-    accessKeyId: '',
-    secretAccessKey: '',
-    cdnBaseUrl: '',
-    keyPrefix: 'bot/media/',
+  // AI 生图配置（带完整默认值）
+  const img: ImageGenConfig = m.image ?? {
+    enabled: false, providerId: '', modelId: '', maxPerDay: 0,
+    safeKeywords: 'sfw, safe, wholesome, no nsfw', llmJudge: true,
   };
-  const setStorage = <K extends keyof BotConfig['media']['storage']>(
-    k: K,
-    v: BotConfig['media']['storage'][K],
-  ) => setMedia('storage', { ...st, [k]: v });
+  const setImg = (patch: Partial<ImageGenConfig>) =>
+    setMedia('image', { ...img, ...patch });
+  // 只列带 image capability 的模型（让用户选不到 chat-only 模型）
+  const imageProviders = cfg.providers.filter((p) =>
+    p.apiKey && p.models.some((m) => (m.capabilities ?? []).includes('image')),
+  );
+  const imageModels = (() => {
+    const list: Array<{ pid: string; pname: string; mid: string }> = [];
+    for (const p of cfg.providers) {
+      for (const model of p.models) {
+        if ((model.capabilities ?? []).includes('image')) {
+          list.push({ pid: p.id, pname: p.name, mid: model.id });
+        }
+      }
+    }
+    return list;
+  })();
+
   return (
     <div className="space-y-6">
       <Card title="媒体能力（图片 / 表情包）" icon="eye">
@@ -2424,18 +2422,28 @@ function MediaTab({
               开启后会识别群友发的图片并打标入库，相似场景优先复用，不必重新生成；
               关闭则只允许模型用现成的图片链接发图。
             </p>
+            {m.stickers && (
+              <div className="mt-2 ml-6">
+                <Checkbox
+                  label="自动入库（vision 识图后自动收录；关掉 = 手动模式，只在控制台手动添加）"
+                  checked={m.autoCollect}
+                  onChange={(x) => setMedia('autoCollect', x)}
+                />
+              </div>
+            )}
           </div>
         )}
 
         <div className="grid md:grid-cols-2 gap-4 mt-5">
-          <Field label="每天最多发几张" hint="0-50，防止刷屏">
+          <Field label="发送频率" hint="0-1，越高越常发，默认 0.3">
             <input
               className="input"
               type="number"
               min={0}
-              max={50}
-              value={m.maxPerDay}
-              onChange={(e) => setMedia('maxPerDay', Number(e.target.value))}
+              max={1}
+              step={0.05}
+              value={m.stickerProbability}
+              onChange={(e) => setMedia('stickerProbability', Number(e.target.value))}
             />
           </Field>
           <Field label="单条回复最多发几张" hint="0-4">
@@ -2458,158 +2466,83 @@ function MediaTab({
               onChange={(e) => setMedia('librarySize', Number(e.target.value))}
             />
           </Field>
-          <Field label="图片链接有效期（小时）" hint="QQ 图链会过期，过期后不再复用">
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={720}
-              value={m.urlTtlHours}
-              onChange={(e) => setMedia('urlTtlHours', Number(e.target.value))}
-            />
-          </Field>
-          <Field label="公网地址（可选）" hint="填写后图片会下载到本地并通过 /media 暴露，永不过期">
-            <input
-              className="input"
-              placeholder="https://bot.example.com"
-              value={m.publicBaseUrl}
-              onChange={(e) => setMedia('publicBaseUrl', e.target.value)}
-            />
-          </Field>
         </div>
+      </Card>
 
-        <div className="mt-4">
-          <Checkbox
-            label="文字和图片合并成一条发送"
-            checked={m.inlineWithText}
-            onChange={(x) => setMedia('inlineWithText', x)}
-          />
-          <p className="text-xs text-ink-800/55 mt-1 ml-6">
-            开启后用 Markdown 图文消息一次发完（文字在上、图片在下）；关闭则先发文字、再逐张发图。
-            图片需要公网可访问的地址，本地素材请先配置上面的「公网地址」，否则会自动退回分开发送。
-          </p>
-        </div>
-
-        <div className="mt-6 border-t border-sakura-300/40 pt-5">
-          <div className="text-sm font-semibold text-ink-900">图片存储</div>
-          <p className="text-xs text-ink-800/55 mt-1 mb-3">
-            决定收集到的图片放在哪里。QQ 发图要求公网可访问，推荐用对象存储（URL 长期有效、不占本机带宽）。
-          </p>
-          <div className="grid md:grid-cols-3 gap-3">
-            {[
-              {
-                id: 'local' as const,
-                title: '自建公网',
-                desc: '图片存本机 data/media，通过上面的「公网地址」+ /media 暴露。需要公网服务器或内网穿透。',
-              },
-              {
-                id: 's3' as const,
-                title: 'S3 兼容存储',
-                desc: 'R2 / MinIO / AWS S3 / 腾讯云 COS 等，标准 S3 签名上传。',
-              },
-              {
-                id: 'oss' as const,
-                title: '阿里云 OSS',
-                desc: '阿里云对象存储，使用 OSS 原生签名（上传通道待接入）。',
-              },
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStorage('type', opt.id)}
-                className={`text-left rounded-2xl border p-4 transition ${
-                  st.type === opt.id
-                    ? 'border-sakura-400 bg-white/90 shadow-soft'
-                    : 'border-sakura-300/40 bg-white/60 hover:bg-white'
-                }`}
-              >
-                <div className="text-sm font-semibold text-ink-900">{opt.title}</div>
-                <div className="text-xs text-ink-800/60 mt-1 leading-relaxed">{opt.desc}</div>
-              </button>
-            ))}
+      {/* AI 生图（独立 Card，跟识图/语音一样是基线能力） */}
+      <Card title="AI 生图" icon="eye">
+        <p className="text-sm text-ink-800/60 mb-4">
+          用户在群里说"画一张 / 生图 / draw"之类的就自动触发。需要 Providers 里有 image capability 的模型。
+        </p>
+        <Checkbox label="启用 AI 生图" checked={img.enabled} onChange={(x) => setImg({ enabled: x })} />
+        {img.enabled && (
+          <div className="mt-3 space-y-3">
+            {imageProviders.length === 0 && (
+              <div className="rounded-xl border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                还没有 provider 带 image capability 的模型。先去 Providers Tab 给某个模型勾上「image」能力、
+                或者加一个专门的生图中转站。
+              </div>
+            )}
+            <div className="grid md:grid-cols-2 gap-4">
+              <Field label="指定 Provider（留空自动选第一个带 image 的）" hint="从已配置的带 image 能力的 provider 里选">
+                <select
+                  className="input"
+                  value={img.providerId}
+                  onChange={(e) => setImg({ providerId: e.target.value, modelId: '' })}
+                >
+                  <option value="">— 自动 —</option>
+                  {imageProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.id}）
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="指定 Model（留空自动选第一个）" hint="只列 image capability 的模型">
+                <select
+                  className="input"
+                  value={img.modelId}
+                  onChange={(e) => setImg({ modelId: e.target.value })}
+                >
+                  <option value="">— 自动 —</option>
+                  {imageModels
+                    .filter((mm) => !img.providerId || mm.pid === img.providerId)
+                    .map((mm) => (
+                      <option key={`${mm.pid}/${mm.mid}`} value={mm.mid}>
+                        {mm.mid}（来自 {mm.pname}）
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            </div>
+            <div className="grid md:grid-cols-2 gap-4">
+              <Field label="每天最多生成几张（0 = 不限）" hint="防止刷爆中转站额度">
+                <input
+                  className="input"
+                  type="number" min={0}
+                  value={img.maxPerDay}
+                  onChange={(e) => setImg({ maxPerDay: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label="安全关键词（追加到 prompt）" hint="逗号分隔">
+                <input
+                  className="input"
+                  value={img.safeKeywords}
+                  onChange={(e) => setImg({ safeKeywords: e.target.value })}
+                />
+              </Field>
+            </div>
+            <Checkbox
+              label="先用对话模型做意图判断 + prompt 优化"
+              checked={img.llmJudge}
+              onChange={(x) => setImg({ llmJudge: x })}
+            />
+            <p className="text-xs text-ink-800/55 ml-6">
+              开启时让 LLM 先判断"这条消息是不是真的要生图"、再把中文描述翻成高质量英文 prompt；
+              关掉就完全不做生图了（省 token）。
+            </p>
           </div>
-
-          {st.type !== 'local' && (
-            <>
-              <div className="grid md:grid-cols-2 gap-4 mt-4">
-                <Field
-                  label="Endpoint"
-                  hint={st.type === 'oss' ? '如 https://oss-cn-hangzhou.aliyuncs.com' : '如 https://xxx.r2.cloudflarestorage.com'}
-                >
-                  <input
-                    className="input"
-                    placeholder={st.type === 'oss' ? 'https://oss-cn-hangzhou.aliyuncs.com' : 'https://s3.example.com'}
-                    value={st.endpoint}
-                    onChange={(e) => setStorage('endpoint', e.target.value)}
-                  />
-                </Field>
-                <Field
-                  label="Region"
-                  hint={st.type === 'oss' ? '如 oss-cn-hangzhou' : '如 auto / us-east-1'}
-                >
-                  <input
-                    className="input"
-                    placeholder={st.type === 'oss' ? 'oss-cn-hangzhou' : 'auto'}
-                    value={st.region}
-                    onChange={(e) => setStorage('region', e.target.value)}
-                  />
-                </Field>
-                <Field label="Bucket">
-                  <input
-                    className="input"
-                    value={st.bucket}
-                    onChange={(e) => setStorage('bucket', e.target.value)}
-                  />
-                </Field>
-                <Field label="公开访问域名 / CDN" hint="桶绑定的公网域名，用来拼图片 URL">
-                  <input
-                    className="input"
-                    placeholder="https://cdn.example.com"
-                    value={st.cdnBaseUrl}
-                    onChange={(e) => setStorage('cdnBaseUrl', e.target.value)}
-                  />
-                </Field>
-                <Field label="Access Key ID">
-                  <input
-                    className="input"
-                    value={st.accessKeyId}
-                    onChange={(e) => setStorage('accessKeyId', e.target.value)}
-                  />
-                </Field>
-                <Field label={st.type === 'oss' ? 'AccessKey Secret' : 'Secret Access Key'}>
-                  <input
-                    className="input"
-                    type="password"
-                    value={st.secretAccessKey}
-                    onChange={(e) => setStorage('secretAccessKey', e.target.value)}
-                  />
-                </Field>
-                <Field label="对象键前缀" hint="便于和桶里其他文件区分">
-                  <input
-                    className="input"
-                    value={st.keyPrefix}
-                    onChange={(e) => setStorage('keyPrefix', e.target.value)}
-                  />
-                </Field>
-              </div>
-              <div className="mt-3 text-xs rounded-2xl p-3 border border-sky2-300/50 bg-sky2-100/40 text-sky2-700">
-                ℹ️ 配置项已就位，{st.type === 'oss' ? 'OSS 原生签名' : 'S3'} 上传通道还在接入中。
-                填写后图片会使用「公开访问域名」拼 URL，上传实现补齐后即可自动工作。
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="mt-4 rounded-2xl bg-cream-100/50 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
-          QQ 群发图只接受公网 URL，本地文件发不出去。不填「公网地址」时复用 QQ 原始图链，
-          超过有效期就不再使用；填了则会在本地备份并通过 <code>/media</code> 提供，可长期复用。
-          {!m.enabled && (
-            <>
-              <br />
-              当前已关闭：机器人不会发送任何图片 / 表情包，也不会收集群里的图片。
-            </>
-          )}
-        </div>
+        )}
       </Card>
     </div>
   );

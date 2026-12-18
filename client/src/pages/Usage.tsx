@@ -20,6 +20,7 @@ const KIND_META: Record<UsageKind, { label: string; cls: string }> = {
   vision: { label: '识图', cls: 'bg-sakura-300/45 text-sakura-500' },
   embedding: { label: '向量', cls: 'bg-cream-300/70 text-ink-800' },
   tts: { label: '语音', cls: 'bg-amber-100 text-amber-700' },
+  image: { label: '生图', cls: 'bg-violet-300/45 text-violet-600' },
 };
 
 function fmt(n: number): string {

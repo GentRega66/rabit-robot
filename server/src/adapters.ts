@@ -150,13 +150,14 @@ export class LocalLLMAdapter implements ChatAdapter {
     const mediaCfg = this.config.media;
     if (!mediaCfg.enabled) {
       systemPrompt += `\n\n# 媒体能力\n当前不支持发送图片或表情包，不要输出任何图片、表情包或 [img:] / [sticker:] 标记。`;
-    } else if (mediaCfg.stickers && this.media) {
+    } else if (mediaCfg.stickers && this.media && Math.random() < (mediaCfg.stickerProbability ?? 0.3)) {
+      // 按概率决定是否给模型注入表情包候选（避免每次都给导致模型过度使用）
       const cands = this.media.suggest(msg.content, mediaCfg, 4);
       if (cands.length) {
-        const lines = cands.map((c) => `- ${c.id}：${c.description}`).join('\n');
+        const lines = cands.map((c) => `- ${c.id}：[${c.kind === 'sticker' ? '表情包' : '图片'}] ${c.description}`).join('\n');
         systemPrompt +=
-          `\n\n# 可用表情包素材\n` +
-          `下面是群里出现过的图。是否发、发哪张由你自己判断：只有和当前情绪/场景确实贴切时才发，` +
+          `\n\n# 可用素材候选（当前概率命中）\n` +
+          `下面是群里出现过的表情包/图片。是否发、发哪张由你自己判断：只有和当前情绪/场景确实贴切时才发，` +
           `拿不准就不发，不要为了发图而发。要发时在正文里写 \`[sticker:ID]\`（一条最多一张），不要把 ID 念出来。\n\n${lines}`;
       }
     }
@@ -356,8 +357,8 @@ ${lines}`;
             if (!nativeParts.length) throw e;
             // 主模型不支持多模态时退回「图片转述」，保证还能回话
             logger.warn(`[adapter:local] 图片直传失败（${String(e?.message ?? e).slice(0, 80)}），退回图片转述`);
-            const descs = await describeImages(this.config, msg.images);
-            const text = `${userContent} ${descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')}`.trim();
+            const visionResults = await describeImages(this.config, msg.images);
+            const text = `${userContent} ${visionResults.map((r, i) => `[图片${visionResults.length > 1 ? i + 1 : ''}：${r.desc}]`).join(' ')}`.trim();
             raw = await callLLM(cand, [
               { role: 'system', content: systemPrompt },
               ...session,

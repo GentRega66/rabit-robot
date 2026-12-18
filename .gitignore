@@ -39,3 +39,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# ===== 本地知识库导出（Qoder repowiki）=====
+.qoder/
