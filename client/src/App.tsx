@@ -1,7 +1,39 @@
-import { Routes, Route, NavLink } from 'react-router-dom';
+import { Link, Routes, Route, useLocation } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Layout,
+  Menu,
+  Modal,
+  Result,
+  Space,
+  Spin,
+  Typography,
+} from 'antd';
+import type { MenuProps } from 'antd';
+import {
+  ApiOutlined,
+  ArrowLeftOutlined,
+  BarChartOutlined,
+  BookOutlined,
+  ClockCircleOutlined,
+  DashboardOutlined,
+  DatabaseOutlined,
+  FileTextOutlined,
+  GlobalOutlined,
+  HeartFilled,
+  HeartOutlined,
+  PictureOutlined,
+  PoweroffOutlined,
+  RobotOutlined,
+  SettingOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
 import Dashboard from './pages/Dashboard';
 import Config from './pages/Config';
+import MediaLibrary from './pages/MediaLibrary';
 import Plugins from './pages/Plugins';
 import Logs from './pages/Logs';
 import Groups from './pages/Groups';
@@ -13,24 +45,28 @@ import Usage from './pages/Usage';
 import Bots from './pages/Bots';
 import Launcher from './pages/Launcher';
 import { wsURL, api, fetchBots } from './api';
-import { NavIcon, Icon } from './components/NavIcon';
-import type { IconName } from './components/NavIcon';
+import { SAKURA_ACCENT } from './theme';
 
-type NavItem = { to: string; label: string; icon: IconName };
+type MenuItem = Required<MenuProps>['items'][number];
 
-const NAV_BASE: NavItem[] = [
-  { to: 'dashboard', label: '仪表盘',    icon: 'home' },
-  { to: 'bots',      label: '机器人',    icon: 'robot' },
-  { to: 'usage',     label: '用量',      icon: 'chart' },
-  { to: 'groups',    label: '聊天管理',  icon: 'groups' },
-  { to: 'memories',  label: '记忆管理',  icon: 'memories' },
-  { to: 'knowledge', label: '知识库',    icon: 'kb' },
-  { to: 'reminders', label: '定时任务',  icon: 'clock' },
-  { to: 'inner',     label: '内心',      icon: 'inner' },
-  { to: 'config',    label: '配置',      icon: 'config' },
-  { to: 'plugins',   label: '插件',      icon: 'plugins' },
-  { to: 'logs',      label: '日志',      icon: 'logs' },
-];
+const NAV_KEYS = [
+  'dashboard',
+  'bots',
+  'groups',
+  'memories',
+  'knowledge',
+  'reminders',
+  'media',
+  'inner',
+  'config',
+  'plugins',
+  'logs',
+  'usage',
+] as const;
+
+type NavKey = (typeof NAV_KEYS)[number];
+
+const GROUP_KEYS = ['group-overview', 'group-bots', 'group-chat', 'group-growth', 'group-system'];
 
 export default function App() {
   const [online, setOnline] = useState(false);
@@ -66,22 +102,39 @@ export default function App() {
 
   if (stopped) {
     return (
-      <div className="min-h-screen flex items-center justify-center px-6">
-        <div className="glass rounded-3xl p-10 max-w-md text-center">
-          <Icon name="robot" size={48} className="text-sakura-400 mx-auto mb-4" />
-          <h1 className="text-xl font-bold text-ink-900 mb-2">Rabbit Robot 已停止运行</h1>
-          <p className="text-sm text-ink-800/70 leading-relaxed">
-            现在可以关闭这个页面了。下次想启动时，双击桌面上的「Rabbit Robot」，或在开始菜单里找到「启动 Rabbit Robot」。
-          </p>
-        </div>
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24,
+          background: '#F6F7FB',
+        }}
+      >
+        <Result
+          status="info"
+          title="Rabbit Robot 已停止运行"
+          subTitle="现在可以关闭这个页面了。下次想启动时，双击桌面上的「Rabbit Robot」，或在开始菜单里找到「启动 Rabbit Robot」。"
+        />
       </div>
     );
   }
 
   if (canManage === null) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-sm text-ink-800/50">连接中…</div>
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 8,
+          background: '#F6F7FB',
+        }}
+      >
+        <Spin size="small" />
+        <Typography.Text type="secondary">连接中…</Typography.Text>
       </div>
     );
   }
@@ -145,133 +198,239 @@ interface AppShellProps {
 }
 
 function AppShell({ online, wsRef, quitOpen, setQuitOpen, quitService, shellPrefix, rootPath }: AppShellProps) {
-  // 导航项拼接前缀
-  const navItems: NavItem[] = NAV_BASE.map((n) => ({
-    ...n,
-    to: shellPrefix ? `${shellPrefix}/${n.to}` : `/${n.to}`,
-  }));
+  const location = useLocation();
+  const [collapsed, setCollapsed] = useState(false);
+
+  // 导航项拼接前缀（保持双态路由逻辑不变）
+  const navTo = (p: NavKey) => (shellPrefix ? `${shellPrefix}/${p}` : `/${p}`);
+
+  const menuItems: MenuItem[] = [
+    {
+      type: 'group',
+      key: 'group-overview',
+      label: '概览',
+      children: [
+        {
+          key: 'dashboard',
+          icon: <DashboardOutlined />,
+          label: <Link to={navTo('dashboard')}>仪表盘</Link>,
+        },
+      ],
+    },
+    {
+      type: 'group',
+      key: 'group-bots',
+      label: '机器人',
+      children: [
+        {
+          key: 'bots',
+          icon: <RobotOutlined />,
+          label: <Link to={navTo('bots')}>机器人管理</Link>,
+        },
+      ],
+    },
+    {
+      type: 'group',
+      key: 'group-chat',
+      label: '对话与记忆',
+      children: [
+        {
+          key: 'groups',
+          icon: <TeamOutlined />,
+          label: <Link to={navTo('groups')}>聊天管理</Link>,
+        },
+        {
+          key: 'memories',
+          icon: <DatabaseOutlined />,
+          label: <Link to={navTo('memories')}>记忆管理</Link>,
+        },
+        {
+          key: 'knowledge',
+          icon: <BookOutlined />,
+          label: <Link to={navTo('knowledge')}>知识库</Link>,
+        },
+        {
+          key: 'reminders',
+          icon: <ClockCircleOutlined />,
+          label: <Link to={navTo('reminders')}>定时任务</Link>,
+        },
+        {
+          key: 'media',
+          icon: <PictureOutlined />,
+          label: <Link to={navTo('media')}>表情包库</Link>,
+        },
+      ],
+    },
+    {
+      type: 'group',
+      key: 'group-growth',
+      label: '人格与成长',
+      children: [
+        {
+          key: 'inner',
+          icon: <HeartOutlined />,
+          label: <Link to={navTo('inner')}>内心</Link>,
+        },
+      ],
+    },
+    {
+      type: 'group',
+      key: 'group-system',
+      label: '系统',
+      children: [
+        {
+          key: 'config',
+          icon: <SettingOutlined />,
+          label: <Link to={navTo('config')}>配置</Link>,
+        },
+        {
+          key: 'plugins',
+          icon: <ApiOutlined />,
+          label: <Link to={navTo('plugins')}>插件</Link>,
+        },
+        {
+          key: 'logs',
+          icon: <FileTextOutlined />,
+          label: <Link to={navTo('logs')}>日志</Link>,
+        },
+        {
+          key: 'usage',
+          icon: <BarChartOutlined />,
+          label: <Link to={navTo('usage')}>用量</Link>,
+        },
+      ],
+    },
+  ];
+
+  const selectedKey: NavKey =
+    NAV_KEYS.find((key) => {
+      const full = navTo(key);
+      return location.pathname === full || location.pathname.startsWith(`${full}/`);
+    }) ?? 'dashboard';
 
   return (
-    <div className="h-screen relative overflow-hidden flex flex-col">
-      {/* 背景装饰 */}
-      <div className="pointer-events-none absolute inset-0 -z-10">
-        <div className="absolute -top-24 -left-10 w-72 h-72 rounded-full bg-sakura-300/40 blur-3xl floaty" />
-        <div className="absolute top-40 -right-16 w-80 h-80 rounded-full bg-sky2-300/40 blur-3xl floaty" style={{ animationDelay: '1.5s' }} />
-        <div className="absolute bottom-0 left-1/3 w-96 h-96 rounded-full bg-cream-200/70 blur-3xl floaty" style={{ animationDelay: '3s' }} />
-      </div>
+    <Layout style={{ height: '100vh' }}>
+      <Layout.Sider
+        collapsible
+        collapsed={collapsed}
+        onCollapse={setCollapsed}
+        width={224}
+        theme="light"
+        style={{
+          borderRight: '1px solid #E7E9F2',
+          overflow: 'auto',
+        }}
+      >
+        <Menu
+          mode="inline"
+          items={menuItems}
+          selectedKeys={[selectedKey]}
+          defaultOpenKeys={GROUP_KEYS}
+          style={{ borderInlineEnd: 0, paddingBottom: 56, paddingTop: 8 }}
+        />
+      </Layout.Sider>
 
-      <div className="w-full mx-auto px-4 sm:px-6 lg:px-10 py-5 flex-1 flex flex-col min-h-0">
-        {/* 顶栏 */}
-        <header className="flex items-center justify-between mb-4 shrink-0">
-          <div className="flex items-center gap-3">
-            {/* 返回启动页按钮（只有 manager 进程才有意义） */}
+      <Layout>
+        <Layout.Header
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+            height: 64,
+            padding: '0 24px',
+            lineHeight: 'normal',
+            background: '#FFFFFF',
+            borderBottom: '1px solid #E7E9F2',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             {rootPath && (
-              <NavLink
-                to={rootPath}
-                title="返回启动页"
-                className="w-10 h-10 rounded-2xl bg-white/70 border border-sakura-300/60 flex items-center justify-center hover:bg-white hover:shadow-soft transition-all shrink-0"
-              >
-                <NavIcon name="robot" />
-              </NavLink>
+              <Link to={rootPath} title="返回启动页">
+                <Button type="text" icon={<ArrowLeftOutlined />}>
+                  返回启动页
+                </Button>
+              </Link>
             )}
-            <div className="w-12 h-12 rounded-2xl overflow-hidden shadow-soft ring-2 ring-white/70">
-              <img
-                src="/home-hero.jpg"
-                alt="Rabbit Robot 吉祥物"
-                className="w-full h-full object-cover object-[center_16%]"
-              />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-wide text-ink-900">Rabbit Robot</h1>
-              <p className="text-xs text-ink-800/60">QQ 官方协议 · 可扩展 · 奶油粉蓝控制台</p>
-            </div>
+            <Avatar
+              src="/home-hero.jpg"
+              alt="Rabbit Robot 吉祥物"
+              size={36}
+              shape="square"
+              style={{ borderRadius: 10, flexShrink: 0 }}
+            />
+            <Typography.Text strong style={{ fontSize: 16, whiteSpace: 'nowrap' }}>
+              Rabbit Robot
+            </Typography.Text>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className={`chip ${online ? 'bg-sky2-300/60 text-sky2-600' : 'bg-sakura-300/60 text-sakura-500'}`}>
-              <span className={`w-2 h-2 rounded-full ${online ? 'bg-sky2-500' : 'bg-sakura-500'} pulse-dot`} />
-              {online ? '在线' : '离线'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setQuitOpen(true)}
+          <Space size={8} align="center">
+            <Badge status={online ? 'success' : 'default'} text={online ? '在线' : '离线'} />
+            <Button
+              type="text"
+              danger
+              icon={<PoweroffOutlined />}
               title="停止后台服务"
-              className="chip bg-white/70 border border-sakura-400/70 text-sakura-500 hover:bg-white"
+              onClick={() => setQuitOpen(true)}
             >
-              <Icon name="mute" />
               停止服务
-            </button>
-            <a
+            </Button>
+            <Button
+              type="text"
+              icon={<GlobalOutlined />}
               href="https://gitee.com/gentrega/rabbit-robot"
               target="_blank"
               rel="noreferrer"
               title="https://gitee.com/gentrega/rabbit-robot"
-              className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
             >
-              <Icon name="globe" />
               Gitee
-            </a>
+            </Button>
+          </Space>
+        </Layout.Header>
+
+        <Layout.Content
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: 'auto',
+            padding: 24,
+          }}
+        >
+          <div key={location.pathname} className="fade-in-up">
+            <DashboardRoutes wsRef={wsRef} shellPrefix={shellPrefix} />
           </div>
-        </header>
+        </Layout.Content>
 
-        {/* 导航 */}
-        <nav className="glass rounded-3xl p-2 mb-4 flex gap-2 shrink-0 overflow-x-auto">
-          {navItems.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.to === (shellPrefix ? `${shellPrefix}/dashboard` : '/dashboard')}
-              className={({ isActive }) =>
-                `flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-medium whitespace-nowrap transition-all duration-200 ${
-                  isActive
-                    ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
-                    : 'text-ink-800/70 hover:text-ink-900 hover:bg-white/60'
-                }`
-              }
-            >
-              <NavIcon name={n.icon} className="shrink-0" />
-              {n.label}
-            </NavLink>
-          ))}
-        </nav>
+        <Layout.Footer
+          style={{
+            textAlign: 'center',
+            padding: '10px 24px',
+            background: 'transparent',
+            flexShrink: 0,
+          }}
+        >
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Made with <HeartFilled style={{ color: SAKURA_ACCENT }} /> · Rabbit Robot · ©{' '}
+            {new Date().getFullYear()}
+          </Typography.Text>
+        </Layout.Footer>
+      </Layout>
 
-        {/* 内容：固定区域内滚动，不撑高整页 */}
-        <main className="glass rounded-3xl p-6 flex-1 min-h-0 overflow-y-auto">
-          <DashboardRoutes wsRef={wsRef} shellPrefix={shellPrefix} />
-        </main>
-
-        <footer className="mt-3 text-center text-xs text-ink-800/50 shrink-0 flex items-center justify-center gap-1">
-          Made with <Icon name="heart" size={12} className="text-sakura-500" /> · Rabbit Robot · © {new Date().getFullYear()}
-        </footer>
-      </div>
-
-      {quitOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/30 backdrop-blur-sm px-6">
-          <div className="glass rounded-3xl p-6 max-w-sm w-full shadow-soft">
-            <h2 className="text-lg font-bold text-ink-900 mb-2">确认停止 Rabbit Robot？</h2>
-            <p className="text-sm text-ink-800/70 leading-relaxed mb-5">
-              服务会立即退出，QQ 机器人将不再回复消息。之后可以从桌面图标或开始菜单重新启动。
-            </p>
-            <div className="flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setQuitOpen(false)}
-                className="px-4 py-2 rounded-2xl text-sm bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={quitService}
-                className="px-4 py-2 rounded-2xl text-sm font-medium bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft"
-              >
-                确认停止
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      <Modal
+        open={quitOpen}
+        title="确认停止 Rabbit Robot？"
+        okText="确认停止"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+        onOk={quitService}
+        onCancel={() => setQuitOpen(false)}
+      >
+        <Typography.Paragraph style={{ marginBottom: 0 }}>
+          服务会立即退出，QQ 机器人将不再回复消息。之后可以从桌面图标或开始菜单重新启动。
+        </Typography.Paragraph>
+      </Modal>
+    </Layout>
   );
 }
 
@@ -289,6 +448,7 @@ function DashboardRoutes({
       <Route path={paths('dashboard')} element={<Dashboard ws={wsRef.current} />} />
       <Route path={paths('bots')} element={<Bots />} />
       <Route path={paths('usage')} element={<Usage />} />
+      <Route path={paths('media')} element={<MediaLibrary />} />
       <Route path={paths('groups')} element={<Groups />} />
       <Route path={paths('memories')} element={<Memories />} />
       <Route path={paths('knowledge')} element={<Knowledge />} />

@@ -38,7 +38,7 @@ import { logger } from './logger.js';
  *   QQ 网关 → 消息分发 → 插件 → (群配置 + Mem0 + 适配器) → 回复 → 异步存 Mem0
  */
 export class NewBotEngine {
-  private qq!: QQAdapter;
+  public qq!: QQAdapter;
   public plugins = new PluginManager();
   private adapter!: ChatAdapter;
   public ctx!: BotContext;
@@ -81,7 +81,7 @@ export class NewBotEngine {
     timer?: NodeJS.Timeout;
   }>();
 
-  constructor(private config: BotConfig) {
+  constructor(public config: BotConfig) {
     // 构造时就准备好知识库，保证控制台在 engine.start() 完成前也能读写
     this.knowledge = new KnowledgeBase(config);
   }
@@ -411,34 +411,30 @@ export class NewBotEngine {
         if (!msg.content.trim()) msg.content = '（发了一张图片）';
         // native 模式没有文字描述；若开了素材收集，额外识别一次专门用于打标入库
         if (this.config.media.enabled && this.config.media.stickers) {
-          const descs = await describeImages(this.config, msg.images);
-          msg.images.forEach((img, i) => {
-            const d = descs[i] ?? descs[0];
-            if (d && img.url) {
-              this.mediaLibrary.add(
-                { url: img.url, description: d, groupId: msg.groupOpenid, senderName: msg.username },
-                this.config.media,
-              );
+          const visionResults = await describeImages(this.config, msg.images);
+          // autoCollect 关掉就不自动入库（手动模式只在群里说"存这张"时触发）
+          // 只收录表情包（kind=sticker），普通图片（kind=image）跳过不入库
+          if (this.config.media.autoCollect) {
+            for (let i = 0; i < msg.images.length; i++) {
+              const img = msg.images[i];
+              const r = visionResults[i] ?? visionResults[0];
+              if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
             }
-          });
+          }
         }
       } else {
-        const descs = await describeImages(this.config, msg.images);
-        const block = descs.length
-          ? descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}：${d}]`).join(' ')
+        const visionResults = await describeImages(this.config, msg.images);
+        const block = visionResults.length
+          ? visionResults.map((r, i) => `[图片${visionResults.length > 1 ? i + 1 : ''}：${r.desc}]`).join(' ')
           : '（发了一张图片）';
         msg.content = `${msg.content} ${block}`.trim();
-        // 顺手收录进素材库：群里发过的表情包/图片，之后相似场景可直接复用
-        if (this.config.media.enabled && this.config.media.stickers) {
-          msg.images.forEach((img, i) => {
-            const d = descs[i] ?? descs[0];
-            if (d && img.url) {
-              this.mediaLibrary.add(
-                { url: img.url, description: d, groupId: msg.groupOpenid, senderName: msg.username },
-                this.config.media,
-              );
-            }
-          });
+        // 顺手收录进素材库 —— 只收表情包，普通图片跳过
+        if (this.config.media.enabled && this.config.media.stickers && this.config.media.autoCollect) {
+          for (let i = 0; i < msg.images.length; i++) {
+            const img = msg.images[i];
+            const r = visionResults[i] ?? visionResults[0];
+            if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
+          }
         }
         msg.images = undefined; // 已消化，后续流程只看 content
       }
@@ -446,6 +442,20 @@ export class NewBotEngine {
 
     // 原始消息里有没有图片（识图占位后这个信息丢失，processSingleMessage 里复读判定要用）
     const hadImages = hasImage;
+
+    // ===== 1.5 自我认知：@的是别的机器人就完全不响应 =====
+    // 多机器人同群（爱弥斯 AppID=1903682141 + 氖喵 AppID=1906595601）时，
+    // QQ 网关把 GROUP_AT_MESSAGE_CREATE 推给所有监听该群的 bot。
+    // Adapter 层对比了 mentions[] 里的 bot id 和自己的 appId，
+    // 如果 mentionsOtherBot=true 且 atBot=false → 这条 @ 明确不是给自己的。
+    // 直接跳过，不进插件 dispatch、不进 replyGate、不让 LLM 瞎接话。
+    if (msg.mentionsOtherBot && !msg.atBot) {
+      logger.info(
+        `[engine] 🙈 @的是别的机器人，跳过：${msg.username}: "${msg.content.slice(0, 60)}" ` +
+          `(mentionedBotIds=${msg.mentionedBotIds?.join(',')})`,
+      );
+      return;
+    }
 
     // ===== 1.6 日记命令：/read note [关键词]（日记只在聊天里看，控制台不直接展示） =====
     if (await this.handleDiaryCommand(msg)) return;
@@ -1016,15 +1026,36 @@ export class NewBotEngine {
     return Math.random() < p;
   }
 
-  /** 今日已发图计数（防刷屏；重启归零可接受） */
-  private mediaSentToday = { day: '', count: 0 };
+  /** 今日已发图计数（不再需要，移除） */
+  // private mediaSentToday = { day: '', count: 0 };
 
+  /** 把一张群里的图片收录进素材库：先 fetch URL 拿 Buffer → 存本地备份 → 算 dHash 去重。
+   *  这是入库时唯一碰公网 URL 的地方——拿到 Buffer 之后就跟公网无关了。 */
+  private async collectImage(
+    url: string,
+    description: string,
+    kind: 'sticker' | 'image',
+    msg: { groupOpenid?: string; username?: string },
+  ) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > 5 * 1024 * 1024) return;
+      const ct = res.headers.get('content-type') ?? '';
+      const ext = ct.includes('gif') ? 'gif' : ct.includes('png') ? 'png' : 'jpg';
+      await this.mediaLibrary.add(
+        { buf, ext, description, kind, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
+        this.config.media,
+      );
+    } catch { /* 下载失败跳过，不影响回复 */ }
+  }
+
+  /** 媒体发送配额：只受 maxPerReply 单条回复上限约束，不再有每日总量限制 */
   private mediaQuotaLeft(): number {
     const m = this.config.media;
     if (!m.enabled) return 0;
-    const day = new Date().toISOString().slice(0, 10);
-    if (this.mediaSentToday.day !== day) this.mediaSentToday = { day, count: 0 };
-    return Math.max(0, m.maxPerDay - this.mediaSentToday.count);
+    return 9999; // 无每日限制
   }
 // ───────────────────────────────────────────────────────
 // ╭─ ⑩ 统一发送管线 —— sendReply → TTS 合成 → 语音发失败降级文字 → 图片补发
@@ -1046,10 +1077,8 @@ export class NewBotEngine {
     }
 
     const mediaCfg = this.config.media;
-    // 媒体能力关闭时不发图；开启也受「单条上限」和「每日上限」约束
-    const maxImages = mediaCfg.enabled
-      ? Math.min(mediaCfg.maxPerReply, this.mediaQuotaLeft())
-      : 0;
+    // 媒体能力关闭时不发图；开启时受「单条上限」约束（不再有每日总量限制）
+    const maxImages = mediaCfg.enabled ? mediaCfg.maxPerReply : 0;
     // 先从正文里抽出图片标记（![描述](url) / [img:url] / [sticker:id]），剩下的纯文本照常分段
     const { text, images } = extractImages(reply.content, maxImages);
     // 不拆段：不管 structured 还是 emergent，一条回复就是一条消息
@@ -1073,71 +1102,50 @@ export class NewBotEngine {
       return true;
     };
 
-    // 把图片 token 解析成可公网访问的 URL（表情包走素材库）
-    const resolveImage = (token: string): { url: string; stickerId: string } => {
+    // 解析图片 token：表情包从素材库拿本地 Buffer，远程图片（生图结果）也走二进制直传
+    const resolveImage = async (token: string): Promise<{ buf?: Buffer; fileName?: string; stickerId: string }> => {
       const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
-      const it = stickerId ? this.mediaLibrary.get(stickerId) : undefined;
-      const url = stickerId ? (it ? this.mediaLibrary.sendUrl(it, mediaCfg) : '') : token;
-      return { url, stickerId };
+      if (stickerId) {
+        const it = this.mediaLibrary.get(stickerId);
+        const local = it ? this.mediaLibrary.localBuffer(it) : null;
+        return { buf: local?.data, fileName: local?.fileName, stickerId };
+      }
+      // 远程图片（生图 API 返回的 URL）：fetch 拿 Buffer 再二进制直传
+      try {
+        const res = await fetch(token, { signal: AbortSignal.timeout(8000) });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          const ct = res.headers.get('content-type') ?? '';
+          const ext = ct.includes('gif') ? 'gif' : ct.includes('png') ? 'png' : 'jpg';
+          return { buf, fileName: `gen-${Date.now()}.${ext}`, stickerId: '' };
+        }
+      } catch { /* 远程图也拉不到就算了 */ }
+      return { stickerId: '' };
     };
 
     const sendImages = async () => {
       for (let j = 0; j < images.length; j++) {
         await sleep(300);
-        const { url, stickerId } = resolveImage(images[j]);
-        // 表情包优先走「二进制直传」：本地备份直接上传，不依赖公网 URL，也不会因图链过期失败
-        const item = stickerId ? this.mediaLibrary.get(stickerId) : undefined;
-        const local = item ? await this.mediaLibrary.ensureLocalBuffer(item) : null;
+        const { buf, fileName, stickerId } = await resolveImage(images[j]);
+        if (!buf || !fileName) { logger.warn(`[media] 图片不可用，跳过: ${images[j].slice(0, 40)}`); continue; }
+        if (buf.length > 5 * 1024 * 1024) { logger.warn(`[media] 图片超过 5MB，跳过`); continue; }
         try {
-          let ok = false;
-          if (local) {
-            ok = await this.qq.sendMediaBuffer(
-              reply.channelId,
-              local.data,
-              local.fileName,
-              !!reply.dm,
-              reply.replyMessageId,
-              nextReplySeq(),
-              1,
-            );
-          }
-          if (!ok && url) {
-            // 远程图片先探一下大小：QQ 二进制直传要求 ≤5MB，超限直接跳过
-            if (await isImageTooLarge(url)) {
-              logger.warn(`[media] 图片超过 5MB 上限，跳过发送`);
-              continue;
-            }
-            ok = reply.dm
-              ? await this.qq.sendPrivateMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq())
-              : await this.qq.sendMedia(reply.channelId, url, reply.replyMessageId, nextReplySeq());
-          }
+          const ok = await this.qq.sendMediaBuffer(
+            reply.channelId,
+            buf,
+            fileName,
+            !!reply.dm,
+            reply.replyMessageId,
+            nextReplySeq(),
+            1,
+          );
           if (!ok) continue;
-          this.mediaSentToday.count++;
           if (stickerId) this.mediaLibrary.markUsed(stickerId);
-          logger.info(`[media] 已发送${stickerId ? `表情包 ${stickerId}` : '图片'}`);
+          logger.info(`[media] 已发送${stickerId ? `表情包 ${stickerId}` : '图片'}（二进制 ${Math.round(buf.length / 1024)}KB）`);
         } catch (e: any) {
           logger.warn(`[media] 发图失败（跳过）：${e?.message ?? e}`);
         }
       }
-    };
-
-    // 图文合并成一条：文字 + 图片放进同一条 Markdown 消息（QQ 群聊已对所有机器人开放）
-    // 任何一张图没有公网 URL（本地文件又没配 publicBaseUrl）就整体退回老链路，避免丢图
-    const sendCombined = async (): Promise<boolean> => {
-      if (!text || !images.length) return false;
-      const resolved = images.map(resolveImage);
-      if (resolved.some((r) => !/^https?:\/\//i.test(r.url))) return false;
-      if (await Promise.all(resolved.map((r) => isImageTooLarge(r.url))).then((x) => x.some(Boolean))) {
-        logger.warn('[media] 有图片超过 5MB，改走分开发送（超限图会被跳过）');
-        return false;
-      }
-      const md = `${text}\n\n${resolved.map((r) => `![图片](${r.url})`).join('\n')}`;
-      const ok = await this.qq.sendMarkdown(reply.channelId, md, reply.replyMessageId, nextReplySeq());
-      if (!ok) return false;
-      this.mediaSentToday.count += resolved.length;
-      resolved.forEach((r) => r.stickerId && this.mediaLibrary.markUsed(r.stickerId));
-      logger.info(`[media] 图文合并发送成功（${resolved.length} 张图）`);
-      return true;
     };
 
     // 先合成语音：成功就只发语音，不再发文字（图片仍照常发）
@@ -1172,10 +1180,7 @@ export class NewBotEngine {
       return await sendSegments();
     }
 
-    // 没有语音：图文能合并就一条发完，否则正常发文字、再补图片
-    if (!reply.dm && mediaCfg.enabled && mediaCfg.inlineWithText && text && images.length) {
-      if (await sendCombined()) return true;
-    }
+    // 没有语音：正常发文字、再补图片（二进制直传做不了 Markdown 图文合并，因为 QQ Markdown 需要公网 URL）
     const allOk = await sendSegments();
     if (allOk && images.length) await sendImages();
     return allOk;

@@ -216,51 +216,47 @@ export const schema = z.object({
   media: z.object({
     enabled: z.boolean().default(true),
     stickers: z.boolean().default(true),
-    maxPerDay: z.number().min(0).max(50).default(8),
+    /** 自动入库模式：vision 识图后自动收录群里的图片（关掉后只手动入库） */
+    autoCollect: z.boolean().default(true),
+    /** 发送表情包/图片的概率 0-1，仅对 sticker 候选生效 */
+    stickerProbability: z.number().min(0).max(1).default(0.3),
+    /** 素材库容量上限，本地存储建议 200 左右 */
     librarySize: z.number().min(10).max(2000).default(200),
-    urlTtlHours: z.number().min(1).max(720).default(24),
-    publicBaseUrl: z.string().default(''),
     maxPerReply: z.number().min(0).max(4).default(2),
-    /** 文字 + 图片合并成一条 Markdown 消息发送 */
-    inlineWithText: z.boolean().default(true),
-    /** 图片存储：local=自建公网，s3=S3 兼容对象存储 */
-    storage: z.object({
-      type: z.enum(['local', 's3', 'oss']).default('local'),
-      endpoint: z.string().default(''),
-      region: z.string().default(''),
-      bucket: z.string().default(''),
-      accessKeyId: z.string().default(''),
-      secretAccessKey: z.string().default(''),
-      cdnBaseUrl: z.string().default(''),
-      keyPrefix: z.string().default('bot/media/'),
+    /** AI 生图（跟识图/语音一样是基线能力，可单独开关） */
+    image: z.object({
+      enabled: z.boolean().default(false),
+      /** 用哪个 provider 的哪个模型生图；空字符串 = 自动找第一个 image capability 的 provider */
+      providerId: z.string().default(''),
+      modelId: z.string().default(''),
+      /** 每天最多生成几张（0 = 不限制） */
+      maxPerDay: z.number().min(0).default(0),
+      /** prompt 强制追加的安全关键词；逗号分隔 */
+      safeKeywords: z.string().default('sfw, safe, wholesome, no nsfw'),
+      /** 是否允许 LLM 先用对话模型做意图判断 + prompt 优化（关掉就完全不做生图了） */
+      llmJudge: z.boolean().default(true),
     }).default({
-      type: 'local',
-      endpoint: '',
-      region: '',
-      bucket: '',
-      accessKeyId: '',
-      secretAccessKey: '',
-      cdnBaseUrl: '',
-      keyPrefix: 'bot/media/',
+      enabled: false,
+      providerId: '',
+      modelId: '',
+      maxPerDay: 6,
+      safeKeywords: 'sfw, safe, wholesome, no nsfw',
+      llmJudge: true,
     }),
   }).default({
     enabled: true,
     stickers: true,
-    maxPerDay: 8,
+    autoCollect: true,
+    stickerProbability: 0.3,
     librarySize: 200,
-    urlTtlHours: 24,
-    publicBaseUrl: '',
     maxPerReply: 2,
-    inlineWithText: true,
-    storage: {
-      type: 'local',
-      endpoint: '',
-      region: '',
-      bucket: '',
-      accessKeyId: '',
-      secretAccessKey: '',
-      cdnBaseUrl: '',
-      keyPrefix: 'bot/media/',
+    image: {
+      enabled: false,
+      providerId: '',
+      modelId: '',
+      maxPerDay: 6,
+      safeKeywords: 'sfw, safe, wholesome, no nsfw',
+      llmJudge: true,
     },
   }),
   inner: z.object({

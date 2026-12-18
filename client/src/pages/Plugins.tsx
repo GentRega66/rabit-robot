@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
+import {
+  Alert, App, Button, Card, Col, Empty, Input, Row, Space, Switch, Tag, Typography,
+} from 'antd';
+import {
+  ApiOutlined, AppstoreOutlined, BookOutlined, PlusOutlined, ToolOutlined, WarningOutlined,
+} from '@ant-design/icons';
 import { api } from '../api';
-import { Icon } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Title, Text, Paragraph, Link } = Typography;
 
 interface PluginsInfo {
   enable: string[];
@@ -17,17 +25,13 @@ const BUILTIN_META: Record<string, { name: string; description: string }> = {
 };
 
 export default function Plugins() {
+  const { message } = App.useApp();
+
   const [info, setInfo] = useState<PluginsInfo | null>(null);
   const [dshPackages, setDshPackages] = useState<string[]>([]);
   const [newId, setNewId] = useState('');
   const [dshPkg, setDshPkg] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const flash = (text: string) => {
-    setNotice(text);
-    setTimeout(() => setNotice(null), 3000);
-  };
 
   const load = async () => {
     try {
@@ -38,7 +42,7 @@ export default function Plugins() {
       setInfo(p);
       setDshPackages(cfg.dshPlugins?.packages ?? []);
     } catch {
-      flash('读取插件列表失败，后端可能未启动');
+      message.error('读取插件列表失败，后端可能未启动');
     }
   };
 
@@ -53,9 +57,9 @@ export default function Plugins() {
         body: JSON.stringify({ id, enabled }),
       });
       await load();
-      flash(enabled ? `已启用 ${id}` : `已停用 ${id}`);
+      message.success(enabled ? `已启用 ${id}` : `已停用 ${id}`);
     } catch {
-      flash('操作失败，请检查后端日志');
+      message.error('操作失败，请检查后端日志');
     } finally {
       setBusy(false);
     }
@@ -77,8 +81,9 @@ export default function Plugins() {
         body: JSON.stringify(patch),
       });
       await load();
+      message.success('DSH 插件配置已保存');
     } catch {
-      flash('保存 DSH 插件失败');
+      message.error('保存 DSH 插件失败');
     } finally {
       setBusy(false);
     }
@@ -102,163 +107,205 @@ export default function Plugins() {
   ]));
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-4">
       <div>
-        <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-          <Icon name="plugins" />
-          插件中心
-        </h2>
-        <p className="text-sm text-ink-800/60">
-          内置插件位于 <code className="bg-white/70 px-2 py-0.5 rounded">server/src/plugins</code>，
-          外部插件放 <code className="bg-white/70 px-2 py-0.5 rounded">{info?.dir ?? 'plugins'}</code>，
+        <PageHeader
+          icon={<AppstoreOutlined />}
+          title="插件"
+          description="内置与外部插件管理"
+        />
+        <Text type="secondary">
+          内置插件位于 <Text code>server/src/plugins</Text>，
+          外部插件放 <Text code>{info?.dir ?? 'plugins'}</Text>，
           保存后立即热重载。
-        </p>
+        </Text>
       </div>
 
-      {notice && (
-        <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600 flex items-center gap-1.5"><Icon name="sparkles" /> {notice}</div>
-      )}
-
       {/* 添加外部插件 */}
-      <div className="glass rounded-2xl p-5">
-        <h3 className="font-bold text-ink-900 mb-2 inline-flex items-center gap-1.5"><Icon name="plus" /> 添加外部插件</h3>
-        <p className="text-xs text-ink-800/55 mb-3">
-          填写 <code>plugins/</code> 下的插件 id（目录名或文件名，不含 .js）。添加即启用；目录不存在会加载失败，原因见日志。
-        </p>
-        <div className="flex gap-2">
-          <input
-            className="input"
+      <Card
+        title={<Space><PlusOutlined /><Title level={5} style={{ margin: 0 }}>添加外部插件</Title></Space>}
+      >
+        <Paragraph type="secondary" style={{ fontSize: 12 }}>
+          填写 <Text code>plugins/</Text> 下的插件 id（目录名或文件名，不含 .js）。添加即启用；目录不存在会加载失败，原因见日志。
+        </Paragraph>
+        <Space.Compact style={{ width: '100%', maxWidth: 520 }}>
+          <Input
             value={newId}
             onChange={(e) => setNewId(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void addPlugin(); }}
+            onPressEnter={() => void addPlugin()}
             placeholder="my-plugin"
           />
-          <button className="btn-primary shrink-0" disabled={busy || !newId.trim()} onClick={addPlugin}>
-            添加并启用
-          </button>
-        </div>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            loading={busy}
+            disabled={busy || !newId.trim()}
+            onClick={() => void addPlugin()}
+          >添加并启用</Button>
+        </Space.Compact>
         {info && info.external.filter((id) => !info.enable.includes(id)).length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
             {info.external
               .filter((id) => !info.enable.includes(id))
               .map((id) => (
-                <button
+                <Tag
                   key={id}
-                  className="chip bg-white/70 border border-sakura-300/60 text-ink-800 hover:bg-white"
-                  onClick={() => void toggle(id, true)}
-                >+ {id}</button>
+                  icon={<PlusOutlined />}
+                  style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                  onClick={() => { if (!busy) void toggle(id, true); }}
+                >{id}</Tag>
               ))}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* 插件列表 */}
-      <div className="grid md:grid-cols-2 gap-4">
+      <Row gutter={[16, 16]}>
         {allIds.map((id) => {
           const enabled = info?.enable.includes(id) ?? false;
           const meta = BUILTIN_META[id];
           const builtin = (info?.builtin ?? []).includes(id);
           const missing = !builtin && !(info?.external ?? []).includes(id);
           return (
-            <div key={id} className="glass rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-bold text-ink-900">{meta?.name ?? id}</h3>
-                    {builtin && <span className="chip bg-cream-200 text-ink-800/70 text-[10px]">内置</span>}
-                    {missing && <span className="chip bg-sakura-200/60 text-sakura-500 text-[10px]">文件缺失</span>}
+            <Col key={id} xs={24} md={12}>
+              <Card>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <Space size={6} wrap>
+                      <Title level={5} style={{ margin: 0 }}>{meta?.name ?? id}</Title>
+                      {builtin && <Tag color="gold" style={{ marginInlineEnd: 0 }}>内置</Tag>}
+                      {missing && <Tag color="error" style={{ marginInlineEnd: 0 }}>文件缺失</Tag>}
+                    </Space>
+                    <Text
+                      type="secondary"
+                      className="block"
+                      style={{ fontSize: 12, fontFamily: 'monospace', marginTop: 2 }}
+                    >id: {id}</Text>
                   </div>
-                  <div className="text-xs text-ink-800/50 font-mono mt-0.5">id: {id}</div>
+                  <Switch
+                    checked={enabled}
+                    loading={busy}
+                    disabled={busy}
+                    checkedChildren="已启用"
+                    unCheckedChildren="未启用"
+                    onChange={(checked) => void toggle(id, checked)}
+                  />
                 </div>
-                <button
-                  disabled={busy}
-                  onClick={() => void toggle(id, !enabled)}
-                  className={`chip shrink-0 ${enabled ? 'bg-sakura-400 text-white' : 'bg-white/70 border border-sakura-300/60 text-ink-800'}`}
-                >
-                  {enabled ? '✓ 已启用' : '未启用'}
-                </button>
-              </div>
-              <p className="text-sm text-ink-800/70">
-                {meta?.description ?? (builtin ? '内置插件' : '外部插件（描述由插件自身提供）')}
-              </p>
-            </div>
+                <Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+                  {meta?.description ?? (builtin ? '内置插件' : '外部插件（描述由插件自身提供）')}
+                </Paragraph>
+              </Card>
+            </Col>
           );
         })}
         {info && allIds.length === 0 && (
-          <div className="glass rounded-2xl p-5 text-sm text-ink-800/50">还没有任何插件</div>
+          <Col span={24}>
+            <Card><Empty description="还没有任何插件" /></Card>
+          </Col>
         )}
-      </div>
+      </Row>
 
       {/* DSH 工具插件 */}
-      <div className="glass rounded-2xl p-5">
-        <div className="flex items-center justify-between gap-3 mb-2">
-          <h3 className="font-bold text-ink-900 inline-flex items-center gap-1.5"><Icon name="cpu" /> DeepSeek Harness 工具插件</h3>
-          <button
+      <Card
+        title={<Space><ToolOutlined /><Title level={5} style={{ margin: 0 }}>DeepSeek Harness 工具插件</Title></Space>}
+        extra={
+          <Switch
+            checked={info?.dsh.enabled ?? false}
             disabled={busy || !info}
-            onClick={() => void saveDsh({ enabled: !info?.dsh.enabled })}
-            className={`chip ${info?.dsh.enabled ? 'bg-sakura-400 text-white' : 'bg-white/70 border border-sakura-300/60 text-ink-800'}`}
-          >
-            {info?.dsh.enabled ? '✓ 已启用' : '未启用'}
-          </button>
-        </div>
-        <p className="text-xs text-ink-800/55 mb-3">
-          挂载 DSH 市场里的 <b>tool 型插件</b>，模型会在聊天中按需调用。依赖 DSH agent / 沙箱 / 界面的插件不适用。
-          <a
-            className="ml-1 text-sky2-600 hover:underline"
+            loading={busy}
+            checkedChildren="已启用"
+            unCheckedChildren="未启用"
+            onChange={(checked) => void saveDsh({ enabled: checked })}
+          />
+        }
+      >
+        <Paragraph type="secondary" style={{ fontSize: 12 }}>
+          挂载 DSH 市场里的 <Text strong>tool 型插件</Text>，模型会在聊天中按需调用。依赖 DSH agent / 沙箱 / 界面的插件不适用。
+          <Link
             href="https://dshopen.org/zh/"
             target="_blank"
             rel="noreferrer"
-          >去 DSH 插件市场逛逛 →</a>
-        </p>
+            style={{ marginLeft: 4 }}
+          >去 DSH 插件市场逛逛 →</Link>
+        </Paragraph>
 
-        <div className="flex gap-2">
-          <input
-            className="input"
+        <Space.Compact style={{ width: '100%', maxWidth: 520 }}>
+          <Input
             value={dshPkg}
             onChange={(e) => setDshPkg(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void addDsh(); }}
+            onPressEnter={() => void addDsh()}
             placeholder="@scope/dsh-plugin-xxx"
           />
-          <button className="btn-ghost shrink-0" disabled={busy || !dshPkg.trim()} onClick={addDsh}>
-            + 添加
-          </button>
-        </div>
+          <Button
+            icon={<PlusOutlined />}
+            loading={busy}
+            disabled={busy || !dshPkg.trim()}
+            onClick={() => void addDsh()}
+          >添加</Button>
+        </Space.Compact>
 
         {dshPackages.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
             {dshPackages.map((pkg) => (
-              <span key={pkg} className="chip bg-white/80 border border-sky2-400/40 text-sky2-600">
-                <Icon name="plug" /> {pkg}
-                <button
-                  className="ml-2 text-sakura-500 hover:text-sakura-500/70 text-base leading-none"
-                  onClick={() => void removeDsh(pkg)}
-                >×</button>
-              </span>
+              <Tag
+                key={pkg}
+                color="blue"
+                icon={<ApiOutlined />}
+                closable
+                onClose={(e) => {
+                  e.preventDefault();
+                  void removeDsh(pkg);
+                }}
+              >{pkg}</Tag>
             ))}
           </div>
         )}
 
         {info && (info.dsh.tools.length > 0 || Object.keys(info.dsh.errors).length > 0) && (
-          <div className="mt-3 space-y-2">
+          <div className="mt-3 flex flex-col gap-2">
             {info.dsh.tools.length > 0 && (
               <div className="flex flex-wrap gap-1">
                 {info.dsh.tools.map((name) => (
-                  <span key={name} className="chip bg-white/80 border border-sky2-300/50 font-mono text-[11px]"><Icon name="sliders" /> {name}</span>
+                  <Tag
+                    key={name}
+                    color="purple"
+                    icon={<ApiOutlined />}
+                    style={{ marginInlineEnd: 0, fontFamily: 'monospace' }}
+                  >{name}</Tag>
                 ))}
               </div>
             )}
             {Object.entries(info.dsh.errors).map(([pkg, err]) => (
-              <div key={pkg} className="text-[11px] text-sakura-500 inline-flex items-center gap-1"><Icon name="warning" /> {pkg}: {err}</div>
+              <Alert
+                key={pkg}
+                type="error"
+                showIcon
+                icon={<WarningOutlined />}
+                message={`${pkg}: ${err}`}
+              />
             ))}
           </div>
         )}
-      </div>
+      </Card>
 
       {/* 开发指南 */}
-      <div className="glass rounded-2xl p-5">
-        <h3 className="font-bold text-ink-900 mb-3 inline-flex items-center gap-1.5"><Icon name="doc" /> 开发一个新插件</h3>
-        <p className="text-sm text-ink-800/70 mb-3">只需在 <code className="bg-white/70 px-2 py-0.5 rounded">plugins/my-plugin/index.js</code> 写：</p>
-        <pre className="text-xs bg-white/80 rounded-2xl p-4 overflow-x-auto text-ink-900">
+      <Card
+        title={<Space><BookOutlined /><Title level={5} style={{ margin: 0 }}>开发一个新插件</Title></Space>}
+      >
+        <Paragraph>
+          只需在 <Text code>plugins/my-plugin/index.js</Text> 写：
+        </Paragraph>
+        <pre
+          style={{
+            background: '#FAFAFC',
+            border: '1px solid #E7E9F2',
+            borderRadius: 8,
+            padding: 16,
+            overflowX: 'auto',
+            fontSize: 12,
+            margin: 0,
+          }}
+        >
 {`// plugins/my-plugin/index.js
 export const plugin = {
   id: 'my-plugin',
@@ -281,7 +328,7 @@ export const plugin = {
 };
 export default plugin;`}
         </pre>
-      </div>
+      </Card>
     </div>
   );
 }

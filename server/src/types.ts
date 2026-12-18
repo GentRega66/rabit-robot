@@ -66,7 +66,12 @@ export interface ChatMessage {
   /** 消息里带的图片（QQ attachments），识图后会把描述拼进 content */
   images?: ChatImage[];
   timestamp: number;
-  atBot: boolean;         // 是否 @机器人（主动触发）
+  atBot: boolean;         // 是否 @本机器人（对比 mentions[] 里的 bot id 和自己的 appId 判定）
+  /** 消息里 @ 到了其他机器人（但没 @本机器人）。
+   *  多机器人同群时用来防止"@氖喵 画一张"被爱弥斯当成叫自己。 */
+  mentionsOtherBot?: boolean;
+  /** 消息里所有被 @ 到的机器人 id（含自己），用于跨进程锁判断 */
+  mentionedBotIds?: string[];
   /** 消息里 @ 到的真实用户（已过滤机器人）：id -> 此刻显示的名字，用于自动收集别名 */
   mentions?: Array<{ id: string; name: string }>;
   raw?: unknown;
@@ -272,62 +277,59 @@ export interface GroupProfile {
   paused?: boolean;
 }
 
-// ================== 记忆（Mem0 本地 · SQLite 持久化） ==================
-/**
- * 图片存储方式。
- * local：图片放在本服务，靠 publicBaseUrl 暴露（需要公网入口）
- * s3：S3 兼容对象存储（Cloudflare R2 / MinIO / AWS S3 / 腾讯云 COS 的 S3 兼容模式等）
- * oss：阿里云 OSS（原生签名，需单独适配上传通道）
- */
-export interface MediaStorageConfig {
-  type: 'local' | 's3' | 'oss';
-  endpoint: string;
-  region: string;
-  bucket: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  /** 桶的公开访问域名或 CDN 地址（例：https://cdn.example.com） */
-  cdnBaseUrl: string;
-  /** 对象键前缀，便于和桶里其他文件区分（例：bot/media/） */
-  keyPrefix: string;
-}
-
 export interface MediaConfig {
   /** 总开关：关闭后不发送任何图片/表情包，也不收集 */
   enabled: boolean;
   /** 收集并复用群里出现过的表情包/图片 */
   stickers: boolean;
-  /** 每天最多主动发图次数，防刷屏 */
-  maxPerDay: number;
+  /** 自动入库模式：vision 识图后自动收录群里的图片（关掉后只手动入库） */
+  autoCollect: boolean;
+  /** 发送表情包/图片的概率 0-1，默认 0.3（仅对 sticker 候选生效，AI 生图不受此限制） */
+  stickerProbability: number;
   /** 表情包库容量上限 */
   librarySize: number;
-  /** 图片链接有效期（QQ 图片 URL 会过期），过期的不再复用 */
-  urlTtlHours: number;
-  /** 可选：公网地址（如 https://bot.example.com）。配置后图片会下载到本地并通过 /media 暴露，永不过期 */
-  publicBaseUrl: string;
   /** 单条回复最多发几张图 */
   maxPerReply: number;
-  /** 文字和图片合并成一条消息（Markdown 图文）；关闭则先发文字、再逐张发图 */
-  inlineWithText: boolean;
-  /** 图片存储（对象存储或自建公网） */
-  storage: MediaStorageConfig;
+  /** AI 生图（基线能力，可单独开关；需要 provider 里配了 image capability 的模型） */
+  image?: ImageGenConfig;
+}
+
+export interface ImageGenConfig {
+  /** 是否启用 AI 生图 */
+  enabled: boolean;
+  /** 显式指定生图 provider（空 = 自动找第一个 image capability 的） */
+  providerId?: string;
+  /** 显式指定生图 model（空 = 自动） */
+  modelId?: string;
+  /** 每天最多生成几张（0 = 不限制） */
+  maxPerDay: number;
+  /** 追加到 prompt 的安全关键词（逗号分隔） */
+  safeKeywords: string;
+  /** 是否让对话模型先做意图判断 + prompt 优化 */
+  llmJudge: boolean;
 }
 
 export interface MediaItem {
   id: string;
-  /** 原始图片地址（QQ 的 URL 有时效） */
-  url: string;
-  /** 本地备份文件名（下载成功时才有） */
-  localFile?: string;
-  /** 识图生成的描述，用于相似场景匹配 */
+  /** 图片像素级哈希（dHash 64bit hex），纯代码算的。用于去重 */
+  imageHash?: string;
+  /** 本地备份文件名（media/<id>.jpg，入库立即存，永不过期） */
+  localFile: string;
+  /** 素材类型：sticker=表情包（用于对话中复用），image=普通图片（群友分享的风景/截图等） */
+  kind: 'sticker' | 'image';
+  /** 识图生成的描述（1-2 行摘要，用于 bi-gram 相似场景匹配） */
   description: string;
-  /** 检索标签（从描述里提炼的关键词） */
+  /** 自然语言备注（手动写的场合/情绪说明，用于 LLM 选素材时参考） */
+  note?: string;
+  /** 检索标签（从描述里提炼的关键词，手动也能改） */
   tags: string[];
   groupId?: string;
   senderName?: string;
   createdAt: number;
   lastUsedAt?: number;
   useCount: number;
+  /** 谁触发的入库 */
+  source?: 'vision-auto' | 'manual' | 'image-gen';
 }
 
 export interface Mem0Config {

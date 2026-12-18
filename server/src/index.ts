@@ -1222,21 +1222,118 @@ app.post('/api/sync/pull', async (req, res) => {
   }
 });
 
-// ---------- 素材库：本地图片 + 查看接口 ----------
-// 配置了 media.publicBaseUrl 时，下载到本地的表情包会通过 /media 暴露给 QQ 拉取
+// ---------- 素材库 CRUD ----------
+// 本地备份文件通过 /media 静态暴露给浏览器预览 + QQ 二进制上传
 app.use('/media', express.static(path.join(DATA_DIR, 'media'), { maxAge: '7d' }));
 
-app.get('/api/media', (_req, res) => {
-  const items = engine.mediaLibrary.list().map((x) => ({
-    id: x.id,
-    description: x.description,
-    groupId: x.groupId,
-    senderName: x.senderName,
-    createdAt: x.createdAt,
-    useCount: x.useCount,
-    local: !!x.localFile,
-  }));
+app.get('/api/media-library', (_req, res) => {
+  const items = engine.mediaLibrary
+    .list()
+    .sort((a: any, b: any) => b.createdAt - a.createdAt)
+    .map((x: any) => ({ ...x }));
   res.json({ ok: true, data: items });
+});
+
+// 手动新增素材（管理页用）：给 URL 或给 base64 都行，fetch 拿 Buffer 后存本地
+app.post('/api/media-library', async (req, res) => {
+  const body = req.body ?? {};
+  const description = body.description?.trim();
+  if (!description) { res.status(400).json({ ok: false, error: 'description 必填' }); return; }
+  // 素材类型：sticker=表情包 / image=普通图片，默认 sticker
+  const kind: 'sticker' | 'image' = body.kind === 'image' ? 'image' : 'sticker';
+
+  let buf: Buffer | null = null;
+  let ext = 'jpg';
+  const url = body.url?.trim();
+  const base64 = body.base64?.trim();
+
+  if (base64) {
+    const b64 = base64.replace(/^data:image\/\w+;base64,/, '');
+    buf = Buffer.from(b64, 'base64');
+    const m = base64.match(/^data:image\/(\w+)/);
+    if (m) ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  } else if (url) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      buf = Buffer.from(await r.arrayBuffer());
+      const ct = r.headers.get('content-type') ?? '';
+      ext = ct.includes('gif') ? 'gif' : ct.includes('png') ? 'png' : 'jpg';
+    } catch (e: any) {
+      res.status(400).json({ ok: false, error: `下载图片失败: ${e?.message ?? e}` }); return;
+    }
+  } else {
+    res.status(400).json({ ok: false, error: '需要 url 或 base64' }); return;
+  }
+  if (!buf?.length || buf.length > 5 * 1024 * 1024) {
+    res.status(400).json({ ok: false, error: '图片为空或超过 5MB' }); return;
+  }
+
+  const item = await engine.mediaLibrary.add({
+    buf, ext, description, kind,
+    note: body.note?.trim(),
+    tags: Array.isArray(body.tags) ? body.tags : [],
+    source: 'manual',
+  }, engine.config.media);
+  if (!item) {
+    res.status(400).json({ ok: false, error: '入库失败（dHash 命中重复或超过容量上限）' }); return;
+  }
+  res.json({ ok: true, data: item });
+});
+
+app.put('/api/media-library/:id', (req, res) => {
+  const item = engine.mediaLibrary.update(req.params.id, {
+    description: req.body.description,
+    note: req.body.note,
+    tags: Array.isArray(req.body.tags) ? req.body.tags : undefined,
+  });
+  if (!item) { res.status(404).json({ ok: false, error: '素材不存在' }); return; }
+  res.json({ ok: true, data: item });
+});
+
+app.delete('/api/media-library/:id', (req, res) => {
+  const ok = engine.mediaLibrary.remove(req.params.id);
+  if (!ok) { res.status(404).json({ ok: false, error: '素材不存在' }); return; }
+  res.json({ ok: true });
+});
+
+// 一键去重：补 hash + library item 去重 + media 文件去重 + 清丢失/脏数据
+// 同时扫描 bots/*/data/media-library.json（子机器人的数据）
+app.post('/api/media-library/dedup', async (_req, res) => {
+  const results: Array<{ bot: string; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; remaining: number }> = [];
+  const main = await engine.mediaLibrary.dedup();
+  results.push({ bot: 'main', ...main, remaining: engine.mediaLibrary.list().length });
+  const botsDir = path.join(process.cwd(), 'server', 'bots');
+  if (fs.existsSync(botsDir)) {
+    const { MediaLibrary } = await import('./media-library.js');
+    for (const botId of fs.readdirSync(botsDir)) {
+      const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+      if (!fs.existsSync(subJson)) continue;
+      const sub = new MediaLibrary(subJson);
+      const r = await sub.dedup();
+      results.push({ bot: botId, ...r, remaining: sub.list().length });
+    }
+  }
+  const total = results.reduce((a, r) => ({
+    itemsRemoved: a.itemsRemoved + r.itemsRemoved,
+    filesRemoved: a.filesRemoved + r.filesRemoved,
+    missingRemoved: a.missingRemoved + r.missingRemoved,
+    orphanRemoved: a.orphanRemoved + r.orphanRemoved,
+  }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0 });
+  res.json({ ok: true, ...total, perBot: results });
+});
+
+// 直接发表情包到指定群（debug 用）
+app.post('/api/debug/send-sticker', async (req, res) => {
+  const { channelId, itemId } = req.body ?? {};
+  if (!channelId || !itemId) return res.status(400).json({ ok: false, error: 'need channelId and itemId' });
+  const item = engine.mediaLibrary.get(itemId);
+  if (!item) return res.status(404).json({ ok: false, error: '素材不存在' });
+  const buf = engine.mediaLibrary.localBuffer(item);
+  if (!buf) return res.status(400).json({ ok: false, error: '本地备份丢失，请先 dedup 清理' });
+  const ok = await engine.qq.sendMediaBuffer(channelId, buf.data, buf.fileName, false);
+  if (ok) engine.mediaLibrary.markUsed(itemId);
+  res.json({ ok, method: 'buffer', item: itemId, channelId });
 });
 
 // ---------- 静态前端（打包 / 生产模式） ----------

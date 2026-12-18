@@ -1,17 +1,43 @@
 import { useEffect, useState } from 'react';
+import {
+  App as AntdApp,
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Empty,
+  Input,
+  Popconfirm,
+  Progress,
+  Slider,
+  Space,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  BookOutlined,
+  CheckOutlined,
+  CloseOutlined,
+  DatabaseOutlined,
+  DeleteOutlined,
+  HeartOutlined,
+  PlusOutlined,
+  RocketOutlined,
+  SearchOutlined,
+  SyncOutlined,
+} from '@ant-design/icons';
 import { api, type EvolutionNote, type CoreMemory, type MoodReport } from '../api';
-import { Icon, type IconName } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Text } = Typography;
 
 type Tab = 'mood' | 'evolution' | 'memory';
 
-const TABS: { id: Tab; label: string; icon: IconName; hint: string }[] = [
-  { id: 'mood', label: '情绪状态', icon: 'heart', hint: '心情 / 压力 / 疲惫 / 对人的好感' },
-  { id: 'evolution', label: '自我进化', icon: 'sparkles', hint: '草稿箱，需要你批准才生效' },
-  { id: 'memory', label: '核心记忆', icon: 'memories', hint: '一句话钩子，细节去翻日记' },
-];
-
 const fmt = (ts: number) =>
   new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+const clamp = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
 
 function Bar({
   label, value, color, onChange,
@@ -21,24 +47,21 @@ function Bar({
   color: string;
   onChange?: (v: number) => void;
 }) {
-  const liveValue = Math.round(value);
+  const liveValue = clamp(value);
   return (
     <div>
-      <div className="flex items-center justify-between text-xs text-ink-800/60 mb-1">
-        <span>{label}</span>
-        <span className="tabular-nums">{liveValue}</span>
+      <div className="flex items-center justify-between" style={{ marginBottom: 2 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>{label}</Text>
+        <Text className="tabular-nums" style={{ fontSize: 12 }}>{liveValue}</Text>
       </div>
-      <div className="h-2 rounded-full bg-white/70 overflow-hidden">
-        <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${Math.max(0, Math.min(100, liveValue))}%` }} />
-      </div>
+      <Progress percent={liveValue} strokeColor={color} showInfo={false} size="small" />
       {onChange && (
-        <input
-          type="range"
+        <Slider
           min={0}
           max={100}
           value={liveValue}
-          onChange={(e) => onChange(Number(e.target.value))}
-          className="w-full mt-1 accent-sakura-500 cursor-pointer"
+          onChange={(v) => onChange(v)}
+          tooltip={{ formatter: (v) => `${v}` }}
         />
       )}
     </div>
@@ -47,11 +70,11 @@ function Bar({
 
 function moodModeColor(kind: MoodReport['sessions'][number]['mode']['kind']): string {
   switch (kind) {
-    case '生气': return 'bg-red-400/90 text-white';
-    case '低落': return 'bg-slate-400/90 text-white';
-    case '困倦': return 'bg-indigo-300/90 text-white';
-    case '撒娇': return 'bg-pink-400/90 text-white';
-    default: return 'bg-sky2-400/80 text-white';
+    case '生气': return 'red';
+    case '低落': return 'default';
+    case '困倦': return 'geekblue';
+    case '撒娇': return 'magenta';
+    default: return 'blue';
   }
 }
 
@@ -66,33 +89,36 @@ function SessionListItem({
   const tip = s.sessionType === 'dm' ? '私聊' : '群聊';
   const affinityCount = s.affinity?.length ?? Object.keys(s.state.affinity).length;
   return (
-    <button
-      type="button"
+    <Card
+      size="small"
+      hoverable
       onClick={onSelect}
-      className={`w-full text-left rounded-2xl px-3 py-2.5 border transition ${
-        active
-          ? 'bg-gradient-to-r from-sakura-100 to-sky2-100 border-sakura-400/60 shadow-soft'
-          : 'bg-white/60 border-sakura-300/30 hover:bg-white hover:border-sakura-300/60'
-      }`}
+      style={{
+        cursor: 'pointer',
+        borderColor: active ? '#6E62B8' : undefined,
+        background: active ? 'rgba(110, 98, 184, 0.06)' : undefined,
+      }}
+      styles={{ body: { padding: 10 } }}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-semibold text-ink-900 truncate flex-1">{s.sessionName}</span>
-        <span className={`text-[10px] shrink-0 px-2 py-0.5 rounded-full font-medium ${active ? 'bg-white/80' : moodModeColor(s.mode.kind)}`}>
+        <Text strong ellipsis style={{ flex: 1, fontSize: 13 }}>{s.sessionName}</Text>
+        <Tag color={active ? 'purple' : moodModeColor(s.mode.kind)} style={{ marginInlineEnd: 0 }}>
           {s.mode.kind}
-        </span>
+        </Tag>
       </div>
-      <div className="flex items-center gap-2 mt-1 text-[10px] text-ink-800/45">
-        <span className="shrink-0">{tip}</span>
-        <span className="flex-1 truncate text-ink-800/35">· {lastSeen}</span>
-        <span className="shrink-0">❤{affinityCount}</span>
+      <div className="flex items-center gap-2" style={{ marginTop: 4 }}>
+        <Text type="secondary" style={{ fontSize: 10, flexShrink: 0 }}>{tip}</Text>
+        <Text type="secondary" ellipsis style={{ fontSize: 10, flex: 1 }}>· {lastSeen}</Text>
+        <Text type="secondary" style={{ fontSize: 10, flexShrink: 0 }}>❤{affinityCount}</Text>
       </div>
-      <div className="mt-2 h-1 rounded-full bg-white/70 overflow-hidden">
-        <div
-          className="h-full rounded-full bg-gradient-to-r from-sakura-400 to-sky2-400 transition-all"
-          style={{ width: `${Math.max(0, Math.min(100, s.state.joy))}%` }}
-        />
-      </div>
-    </button>
+      <Progress
+        percent={clamp(s.state.joy)}
+        showInfo={false}
+        size="small"
+        strokeColor="#EFAFC6"
+        style={{ margin: '4px 0 0' }}
+      />
+    </Card>
   );
 }
 
@@ -142,69 +168,78 @@ function SessionDetail({
   };
 
   return (
-    <div className="rounded-3xl bg-white/70 border border-sakura-300/40 p-6 space-y-5">
-      <div className="flex items-center justify-between">
+    <Card>
+      <div className="flex items-start justify-between gap-2 flex-wrap">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-cream-200 text-ink-800/60">{s.sessionType === 'dm' ? '私聊' : '群聊'}</span>
-            <div className="text-base font-bold text-ink-900">{s.sessionName}</div>
-            {saving && <span className="text-[10px] text-sky2-500 animate-pulse">保存中…</span>}
-          </div>
-          <div className="text-[11px] text-ink-800/40 mt-1.5">
-            key <code className="bg-white/70 px-1 rounded font-mono">{s.key.slice(0, 16)}…</code>
-            · 最后更新 {lastSeen}
+          <Space size={8} align="center">
+            <Tag style={{ marginInlineEnd: 0 }}>{s.sessionType === 'dm' ? '私聊' : '群聊'}</Tag>
+            <Text strong style={{ fontSize: 16 }}>{s.sessionName}</Text>
+            {saving && (
+              <Text type="secondary" style={{ fontSize: 10 }}>
+                <SyncOutlined spin /> 保存中…
+              </Text>
+            )}
+          </Space>
+          <div style={{ marginTop: 6 }}>
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              key <Text code style={{ fontSize: 11 }}>{s.key.slice(0, 16)}…</Text>
+              {' · '}最后更新 {lastSeen}
+            </Text>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={onReset} className="text-[11px] px-3 py-1.5 rounded-full bg-cream-100 hover:bg-cream-200 border border-sakura-300/30 text-ink-800/70 transition">
-            重置到基线
-          </button>
-          <span className={`px-4 py-1.5 rounded-full text-xs font-medium ${moodModeColor(s.mode.kind)}`}>
-            {s.mode.kind}
-          </span>
-        </div>
+        <Space>
+          <Button size="small" onClick={onReset}>重置到基线</Button>
+          <Tag color={moodModeColor(s.mode.kind)} style={{ marginInlineEnd: 0 }}>{s.mode.kind}</Tag>
+        </Space>
       </div>
 
-      <div className="grid grid-cols-3 gap-4">
-        <Bar label="心情" value={local.joy} color="bg-gradient-to-r from-sakura-400 to-sky2-400" onChange={(v) => setField('joy', v)} />
-        <Bar label="压力" value={local.stress} color="bg-gradient-to-r from-amber-300 to-orange-400" onChange={(v) => setField('stress', v)} />
-        <Bar label="疲惫" value={local.fatigue} color="bg-gradient-to-r from-indigo-300 to-indigo-500" onChange={(v) => setField('fatigue', v)} />
+      <div className="grid grid-cols-3 gap-4" style={{ marginTop: 16 }}>
+        <Bar label="心情" value={local.joy} color="#6E62B8" onChange={(v) => setField('joy', v)} />
+        <Bar label="压力" value={local.stress} color="#FA8C16" onChange={(v) => setField('stress', v)} />
+        <Bar label="疲惫" value={local.fatigue} color="#597EF7" onChange={(v) => setField('fatigue', v)} />
       </div>
 
       {s.mode.hint && (
-        <div className="text-xs text-ink-800/60 italic bg-cream-100/60 rounded-xl px-3 py-2 border border-sakura-300/30">
-          💭 {s.mode.hint}
-        </div>
+        <Alert type="info" style={{ marginTop: 16 }} message={`💭 ${s.mode.hint}`} />
       )}
 
       {affinityCount > 0 && (
-        <div className="space-y-2">
-          <div className="text-xs text-ink-800/50 font-medium">对人好感 ({affinityCount})</div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+        <div style={{ marginTop: 16 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>对人好感 ({affinityCount})</Text>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2" style={{ marginTop: 8 }}>
             {affinityEntries.map((e) => (
-              <div key={e.uid} className="flex items-center gap-2 bg-white/50 rounded-xl px-2 py-1.5">
-                <span className="text-[11px] text-ink-900 font-medium shrink-0 max-w-[7rem] truncate" title={e.uid}>{e.nickname}</span>
-                <div className="flex-1 h-1.5 rounded-full bg-cream-200 overflow-hidden">
-                  <div className="h-full rounded-full bg-gradient-to-r from-sakura-300 to-sakura-500" style={{ width: `${Math.max(0, Math.min(100, e.value))}%` }} />
-                </div>
-                <span className="text-[10px] text-ink-800/50 tabular-nums shrink-0">{Math.round(e.value)}</span>
+              <div key={e.uid} className="flex items-center gap-2">
+                <Text ellipsis title={e.uid} style={{ fontSize: 12, width: 96, flexShrink: 0 }}>
+                  {e.nickname}
+                </Text>
+                <Progress
+                  percent={clamp(e.value)}
+                  showInfo={false}
+                  size="small"
+                  strokeColor="#EFAFC6"
+                  style={{ flex: 1, margin: 0, minWidth: 0 }}
+                />
+                <Text type="secondary" style={{ fontSize: 10, width: 28, textAlign: 'right', flexShrink: 0 }}>
+                  {Math.round(e.value)}
+                </Text>
               </div>
             ))}
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
 export default function Inner() {
+  const { message } = AntdApp.useApp();
+
   const [tab, setTab] = useState<Tab>('mood');
   const [evolution, setEvolution] = useState<EvolutionNote[]>([]);
   const [memories, setMemories] = useState<CoreMemory[]>([]);
   const [mood, setMood] = useState<MoodReport | null>(null);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState('');
-  const [pendingDelete, setPendingDelete] = useState('');
   const [moodSelected, setMoodSelected] = useState<string>('');
   const [moodQuery, setMoodQuery] = useState('');
 
@@ -235,6 +270,7 @@ export default function Inner() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ status }),
       });
+      message.success(status === 'accepted' ? '已同意，之后会注入人设' : '已驳回并丢弃');
       void load();
     } catch (e: any) {
       setErr(e?.message ?? '操作失败');
@@ -243,7 +279,7 @@ export default function Inner() {
 
   const removeMemory = async (id: string) => {
     await api(`/api/inner/memories/${id}`, { method: 'DELETE' });
-    setPendingDelete('');
+    message.success('已删除该条核心记忆');
     void load();
   };
 
@@ -257,6 +293,7 @@ export default function Inner() {
         body: JSON.stringify({ text, emotion: 3 }),
       });
       setDraft('');
+      message.success('已添加核心记忆');
       void load();
     } catch (e: any) {
       setErr(e?.message ?? '添加失败');
@@ -265,214 +302,248 @@ export default function Inner() {
 
   const pendingCount = evolution.filter((n) => n.status === 'pending').length;
 
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-5">
-        <div>
-          <h2 className="text-lg font-bold text-ink-900">内心</h2>
-          <p className="text-xs text-ink-800/60 mt-1">
-            进化草稿和核心记忆都保存在本地，机器人只会自然使用，不会在聊天里暴露。
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              title={t.hint}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-sm transition ${
-                tab === t.id
-                  ? 'bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft'
-                  : 'bg-white/70 text-ink-800/70 hover:bg-white'
-              }`}
-            >
-              <Icon name={t.icon} /> {t.label}
-              {t.id === 'evolution' && pendingCount > 0 && (
-                <span className="ml-1 text-[11px] bg-sakura-400 text-white rounded-full px-1.5 py-0.5">{pendingCount}</span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="mb-4 rounded-2xl bg-cream-100/60 border border-sakura-300/40 p-3 text-xs text-ink-800/60">
-        <span className="inline-flex items-center gap-1 align-middle">
-          <Icon name="inner" /> 日记是带锁的，控制台不展示内容。想看时在聊天里发
-        </span>
-        <code className="bg-white/70 px-1 rounded mx-1">/read note</code>
-        或 <code className="bg-white/70 px-1 rounded">/read note 关键词</code>。
-      </div>
-
-      {err && <div className="mb-4 text-xs text-red-500">⚠ {err}</div>}
-
-      {tab === 'mood' && (
-        <div className="space-y-4">
-          {!mood?.enabled && (
-            <div className="rounded-2xl bg-cream-100/60 border border-sakura-300/40 p-5 text-center text-sm text-ink-800/60">
-              情绪状态机未启用。在 Config → 人格 Tab 或 engine 配置里把 <code className="bg-white/70 px-1 rounded">mood.enabled</code> 设为 true。
-            </div>
+  const moodPane = (
+    <div className="space-y-4">
+      {!mood?.enabled && (
+        <Alert
+          type="warning"
+          showIcon
+          message={(
+            <span>
+              情绪状态机未启用。在 Config → 人格 Tab 或 engine 配置里把 <Text code>mood.enabled</Text> 设为 true。
+            </span>
           )}
-          {mood?.enabled && mood.sessions.length === 0 && (
-            <Empty text="还没有会话状态。跟她多聊两句就会自动生成～" />
-          )}
-          {mood?.enabled && mood.sessions.length > 0 && (() => {
-            const filtered = mood.sessions.filter((s) => {
-              if (!moodQuery.trim()) return true;
-              const q = moodQuery.trim().toLowerCase();
-              if (s.sessionName.toLowerCase().includes(q)) return true;
-              if (s.mode.kind.includes(q)) return true;
-              return false;
-            });
-            const selected = moodSelected
-              ? mood.sessions.find((s) => s.key === moodSelected) ?? filtered[0]
-              : filtered[0];
-            return (
-              <div className="grid gap-4 md:grid-cols-[18rem_1fr]">
-                <div className="space-y-2">
-                  <input
-                    className="input w-full"
-                    placeholder="搜索群名 / 情绪档位…"
-                    value={moodQuery}
-                    onChange={(e) => setMoodQuery(e.target.value)}
-                  />
-                  <div className="flex items-center justify-between text-[11px] text-ink-800/40 px-1">
-                    <span>共 {filtered.length} / {mood.sessions.length} 个会话</span>
-                  </div>
-                  <div className="max-h-[32rem] overflow-auto pr-1 space-y-2">
-                    {filtered.length === 0 && (
-                      <div className="text-center text-xs text-ink-800/40 py-6">没有匹配的会话</div>
-                    )}
-                    {filtered.map((s) => (
-                      <SessionListItem
-                        key={s.key}
-                        s={s}
-                        active={selected?.key === s.key}
-                        onSelect={() => setMoodSelected(s.key)}
-                      />
-                    ))}
-                  </div>
-                </div>
-                {selected ? (
-                  <SessionDetail
-                    s={selected}
-                    onChange={async (patch) => {
-                      try {
-                        await api(`/api/inner/mood`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ key: selected.key, ...patch }),
-                        });
-                      } catch {}
-                    }}
-                    onReset={async () => {
-                      try {
-                        await api('/api/inner/mood/reset', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ key: selected.key }),
-                        });
-                        await load();
-                      } catch {}
-                    }}
-                  />
-                ) : (
-                  <div className="rounded-3xl border border-dashed border-sakura-300/50 bg-white/40 p-10 text-center text-sm text-ink-800/50">
-                    从左边选一个会话看详情～
-                  </div>
+        />
+      )}
+      {mood?.enabled && mood.sessions.length === 0 && (
+        <Empty description="还没有会话状态。跟她多聊两句就会自动生成～" />
+      )}
+      {mood?.enabled && mood.sessions.length > 0 && (() => {
+        const filtered = mood.sessions.filter((s) => {
+          if (!moodQuery.trim()) return true;
+          const q = moodQuery.trim().toLowerCase();
+          if (s.sessionName.toLowerCase().includes(q)) return true;
+          if (s.mode.kind.includes(q)) return true;
+          return false;
+        });
+        const selected = moodSelected
+          ? mood.sessions.find((s) => s.key === moodSelected) ?? filtered[0]
+          : filtered[0];
+        return (
+          <div className="grid gap-4 md:grid-cols-[18rem_1fr]">
+            <div className="space-y-2">
+              <Input
+                allowClear
+                prefix={<SearchOutlined />}
+                placeholder="搜索群名 / 情绪档位…"
+                value={moodQuery}
+                onChange={(e) => setMoodQuery(e.target.value)}
+              />
+              <Text type="secondary" style={{ fontSize: 11, display: 'block', paddingLeft: 4 }}>
+                共 {filtered.length} / {mood.sessions.length} 个会话
+              </Text>
+              <div className="space-y-2" style={{ maxHeight: 512, overflow: 'auto', paddingRight: 4 }}>
+                {filtered.length === 0 && (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的会话" />
                 )}
+                {filtered.map((s) => (
+                  <SessionListItem
+                    key={s.key}
+                    s={s}
+                    active={selected?.key === s.key}
+                    onSelect={() => setMoodSelected(s.key)}
+                  />
+                ))}
               </div>
-            );
-          })()}
-        </div>
-      )}
-
-      {tab === 'evolution' && (
-        <div className="space-y-4">
-          <div className="rounded-2xl bg-cream-100/60 border border-sakura-300/40 p-4 text-xs text-ink-800/70 leading-relaxed">
-            她自己提的性格调整会先进这里；只有你点「同意」的条目，才会注入她之后的人设。点「驳回」就永久丢弃。
-          </div>
-          {evolution.length === 0 && <Empty text="还没有进化草稿。等她学到新说法、发现自己说错话，才会写一条。" />}
-          {evolution.map((n) => (
-            <div key={n.id} className="rounded-3xl bg-white/70 border border-sakura-300/40 p-5">
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2 text-xs text-ink-800/50">
-                  <span>{fmt(n.at)}</span>
-                  <span className="chip bg-white/70 border border-sakura-300/40">{n.trait}</span>
-                  <StatusBadge status={n.status} />
-                </div>
-              </div>
-              <div className="text-sm text-ink-800/80 space-y-1.5 leading-relaxed">
-                {n.from && <p className="text-ink-800/50">原来：{n.from}</p>}
-                <p>改成：<b className="text-ink-900">{n.to}</b></p>
-                {n.reason && <p className="text-ink-800/60">原因：{n.reason}</p>}
-              </div>
-              {n.status === 'pending' && (
-                <div className="flex justify-end gap-2 mt-3">
-                  <button type="button" onClick={() => void decide(n.id, 'rejected')} className="px-3 py-1.5 rounded-xl text-xs bg-white border border-sakura-300/50 text-ink-800/70 hover:bg-white">驳回</button>
-                  <button type="button" onClick={() => void decide(n.id, 'accepted')} className="px-3 py-1.5 rounded-xl text-xs bg-gradient-to-r from-sakura-400 to-sky2-500 text-white shadow-soft">同意</button>
-                </div>
-              )}
             </div>
-          ))}
-        </div>
-      )}
-
-      {tab === 'memory' && (
-        <div className="space-y-4">
-          <div className="flex gap-2">
-            <input
-              className="input flex-1"
-              placeholder="手动补一条核心记忆（不超过 30 字）"
-              value={draft}
-              maxLength={30}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') void addMemory(); }}
-            />
-            <button type="button" onClick={() => void addMemory()} className="px-4 py-2 rounded-2xl text-sm bg-white/80 border border-sakura-300/50 text-ink-800 hover:bg-white">添加</button>
+            {selected ? (
+              <SessionDetail
+                s={selected}
+                onChange={async (patch) => {
+                  try {
+                    await api(`/api/inner/mood`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ key: selected.key, ...patch }),
+                    });
+                  } catch {}
+                }}
+                onReset={async () => {
+                  try {
+                    await api('/api/inner/mood/reset', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ key: selected.key }),
+                    });
+                    message.success('已重置到基线');
+                    await load();
+                  } catch {}
+                }}
+              />
+            ) : (
+              <Card>
+                <Empty description="从左边选一个会话看详情～" />
+              </Card>
+            )}
           </div>
-
-          {memories.length === 0 && <Empty text="还没有核心记忆。只有强烈情绪或关于你的重要决定，才会被记下来。" />}
-
-          <div className="grid md:grid-cols-2 gap-3">
-            {memories.map((m) => (
-              <div key={m.id} className="rounded-2xl bg-white/70 border border-sakura-300/40 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-sm text-ink-900 leading-relaxed">{m.text}</p>
-                  {pendingDelete === m.id ? (
-                    <div className="flex gap-1 shrink-0">
-                      <button type="button" onClick={() => void removeMemory(m.id)} className="text-[11px] px-2 py-1 rounded-lg bg-red-400/90 text-white">确认</button>
-                      <button type="button" onClick={() => setPendingDelete('')} className="text-[11px] px-2 py-1 rounded-lg bg-white border border-sakura-300/50">取消</button>
-                    </div>
-                  ) : (
-                    <button type="button" onClick={() => setPendingDelete(m.id)} className="text-xs text-ink-800/30 hover:text-red-500 shrink-0">✕</button>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 mt-2 text-[11px] text-ink-800/45">
-                  <span>{'❤'.repeat(m.emotion)}{'♡'.repeat(Math.max(0, 5 - m.emotion))}</span>
-                  <span>{fmt(m.at)}</span>
-                  {m.source === 'subconscious' && <span className="chip bg-sky2-300/30 text-sky2-600">潜意识</span>}
-                  {m.source === 'manual' && <span className="chip bg-cream-200/70">手动</span>}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
-}
 
-function Empty({ text }: { text: string }) {
+  const evolutionPane = (
+    <div className="space-y-4">
+      <Alert
+        type="info"
+        showIcon
+        message="她自己提的性格调整会先进这里；只有你点「同意」的条目，才会注入她之后的人设。点「驳回」就永久丢弃。"
+      />
+      {evolution.length === 0 && (
+        <Empty description="还没有进化草稿。等她学到新说法、发现自己说错话，才会写一条。" />
+      )}
+      {evolution.map((n) => (
+        <Card key={n.id} size="small">
+          <Space size={8} wrap>
+            <Text type="secondary" style={{ fontSize: 12 }}>{fmt(n.at)}</Text>
+            <Tag color="purple">{n.trait}</Tag>
+            <StatusBadge status={n.status} />
+          </Space>
+          <Space direction="vertical" size={4} style={{ width: '100%', marginTop: 8 }}>
+            {n.from && <Text type="secondary">原来：{n.from}</Text>}
+            <Text>改成：<Text strong>{n.to}</Text></Text>
+            {n.reason && <Text type="secondary">原因：{n.reason}</Text>}
+          </Space>
+          {n.status === 'pending' && (
+            <div className="flex justify-end gap-2" style={{ marginTop: 12 }}>
+              <Button icon={<CloseOutlined />} onClick={() => void decide(n.id, 'rejected')}>驳回</Button>
+              <Button type="primary" icon={<CheckOutlined />} onClick={() => void decide(n.id, 'accepted')}>
+                同意
+              </Button>
+            </div>
+          )}
+        </Card>
+      ))}
+    </div>
+  );
+
+  const memoryPane = (
+    <div className="space-y-4">
+      <Space.Compact style={{ width: '100%' }}>
+        <Input
+          placeholder="手动补一条核心记忆（不超过 30 字）"
+          value={draft}
+          maxLength={30}
+          onChange={(e) => setDraft(e.target.value)}
+          onPressEnter={() => void addMemory()}
+        />
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => void addMemory()}>添加</Button>
+      </Space.Compact>
+
+      {memories.length === 0 && (
+        <Empty description="还没有核心记忆。只有强烈情绪或关于你的重要决定，才会被记下来。" />
+      )}
+
+      <div className="grid md:grid-cols-2 gap-3">
+        {memories.map((m) => (
+          <Card key={m.id} size="small">
+            <div className="flex items-start justify-between gap-3">
+              <Text style={{ lineHeight: 1.7 }}>{m.text}</Text>
+              <Popconfirm
+                title="删除这条核心记忆？"
+                okText="删除"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void removeMemory(m.id)}
+              >
+                <Button type="text" size="small" danger icon={<DeleteOutlined />} title="删除" />
+              </Popconfirm>
+            </div>
+            <Space size={8} style={{ marginTop: 8 }}>
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {'❤'.repeat(m.emotion)}{'♡'.repeat(Math.max(0, 5 - m.emotion))}
+              </Text>
+              <Text type="secondary" style={{ fontSize: 11 }}>{fmt(m.at)}</Text>
+              {m.source === 'subconscious' && <Tag color="blue">潜意识</Tag>}
+              {m.source === 'manual' && <Tag>手动</Tag>}
+            </Space>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
-    <div className="rounded-3xl border border-dashed border-sakura-300/50 bg-white/40 p-10 text-center text-sm text-ink-800/50">
-      {text}
+    <div>
+      <PageHeader
+        title="内心"
+        description="日记、进化与情绪状态"
+        icon={<HeartOutlined />}
+      />
+
+      <Alert
+        type="info"
+        showIcon
+        icon={<BookOutlined />}
+        style={{ marginBottom: 16 }}
+        message={(
+          <span>
+            日记是带锁的，控制台不展示内容。想看时在聊天里发 <Text code>/read note</Text>
+            {' '}或 <Text code>/read note 关键词</Text>。
+          </span>
+        )}
+      />
+
+      {err && (
+        <Alert
+          type="error"
+          showIcon
+          closable
+          message={err}
+          onClose={() => setErr('')}
+          style={{ marginBottom: 16 }}
+        />
+      )}
+
+      <Tabs
+        activeKey={tab}
+        onChange={(k) => setTab(k as Tab)}
+        items={[
+          {
+            key: 'mood',
+            label: (
+              <span title="心情 / 压力 / 疲惫 / 对人的好感">
+                <HeartOutlined /> 情绪状态
+              </span>
+            ),
+            children: moodPane,
+          },
+          {
+            key: 'evolution',
+            label: (
+              <span title="草稿箱，需要你批准才生效">
+                <RocketOutlined /> 自我进化
+                {pendingCount > 0 && <Badge count={pendingCount} size="small" style={{ marginLeft: 6 }} />}
+              </span>
+            ),
+            children: evolutionPane,
+          },
+          {
+            key: 'memory',
+            label: (
+              <span title="一句话钩子，细节去翻日记">
+                <DatabaseOutlined /> 核心记忆
+              </span>
+            ),
+            children: memoryPane,
+          },
+        ]}
+      />
     </div>
   );
 }
 
 function StatusBadge({ status }: { status: EvolutionNote['status'] }) {
-  if (status === 'accepted') return <span className="chip bg-sky2-300/40 text-sky2-600">已生效</span>;
-  if (status === 'rejected') return <span className="chip bg-ink-100 text-ink-800/50">已驳回</span>;
-  return <span className="chip bg-sakura-300/40 text-sakura-500">待你确认</span>;
+  if (status === 'accepted') return <Tag color="green">已生效</Tag>;
+  if (status === 'rejected') return <Tag>已驳回</Tag>;
+  return <Tag color="magenta">待你确认</Tag>;
 }

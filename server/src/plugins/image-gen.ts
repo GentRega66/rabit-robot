@@ -40,12 +40,14 @@ const INTENT_SYSTEM = `你是一个意图判断器。用户可能是在请求生
 /**
  * 给 prompt 追加安全关键词（保底层，不管 LLM 有没有加过）。
  * 用关键词集合做一次 contains 检测，避免重复追加。
+ * keywords 是逗号分隔字符串，默认 'sfw, safe, wholesome, no nsfw'
  */
-function enforceSafe(prompt: string): string {
+function enforceSafe(prompt: string, keywords = 'sfw, safe, wholesome, no nsfw'): string {
+  const words = keywords.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
   const lower = prompt.toLowerCase();
-  const already = ['sfw', 'safe', 'wholesome', 'no nsfw'].some((k) => lower.includes(k));
+  const already = words.some((k) => lower.includes(k));
   if (already) return prompt;
-  return `${prompt}, sfw, safe, wholesome, no nsfw`;
+  return `${prompt}, ${words.join(', ')}`;
 }
 
 /** 从 LLM 回复里安全提取 JSON */
@@ -77,11 +79,15 @@ function isDm(msg: { channelId: string; groupOpenid?: string }): boolean {
 const plugin: NewBotPlugin = {
   id: 'image-gen',
   name: 'AI 生图',
-  description: 'LLM 意图判断 + 文生图：用户说要生成图片时自动触发',
+  description: 'LLM 意图判断 + 文生图：用户说要生成图片时自动触发（受 media.image.enabled 控制）',
 
   async setup() {},
 
   async onMessage(msg, ctx) {
+    // 基线能力开关：media.image.enabled 关掉就整条链路短路
+    const imgCfg = ctx.config.media?.image;
+    if (!imgCfg?.enabled) return null;
+
     const stripped = stripLeadingMentions(msg.content);
     if (!stripped || stripped.length > 500) return null; // 太长的消息跳过（省 token）
 
@@ -92,6 +98,8 @@ const plugin: NewBotPlugin = {
     const dm = isDm(msg);
 
     // ② LLM 精判：判断 wantImage + 生成优化 prompt
+    if (!imgCfg.llmJudge) return null; // 关掉 LLM 意图判断就整条链路不跑
+
     let decision: { wantImage: boolean; prompt: string } | null = null;
     try {
       const raw = await ctx.complete!(stripped, {
@@ -116,10 +124,8 @@ const plugin: NewBotPlugin = {
       return true;
     }
 
-    // ③ 找生图 provider
-    // ⚠️ 没 provider 也 return true 拦截消息：不想让 LLM 管线继续跑出来一句"我还不能出图"污染对话
-    // 另一个有 provider 的机器人（爱弥斯）会处理同一条请求，这边静默吞掉就好
-    const found = findImageProvider(ctx.config.providers);
+    // ③ 找生图 provider（优先用用户显式配置的）
+    const found = findImageProvider(ctx.config.providers, imgCfg.providerId || undefined, imgCfg.modelId || undefined);
     if (!found) {
       logger.warn(`[image-gen] 无可用生图 provider，静默拦截消息（不让 LLM 管线接着瞎说话）`);
       return true;
@@ -134,8 +140,8 @@ const plugin: NewBotPlugin = {
       replyMessageId: msg.id,
     });
 
-    // ④ 调文生图（强制安全词）
-    const safePrompt = enforceSafe(prompt);
+    // ④ 调文生图（安全词来自 config.media.image.safeKeywords）
+    const safePrompt = enforceSafe(prompt, imgCfg.safeKeywords);
     const t0 = Date.now();
     try {
       const { buffer, fileName } = await generateImage(found.provider, found.modelId, safePrompt, { timeoutMs: 120_000 });

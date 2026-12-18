@@ -187,28 +187,24 @@ export interface VisionConfig {
   prompt: string;
 }
 
-export interface MediaStorageConfig {
-  type: 'local' | 's3' | 'oss';
-  endpoint: string;
-  region: string;
-  bucket: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  cdnBaseUrl: string;
-  keyPrefix: string;
-}
-
 export interface MediaConfig {
   enabled: boolean;
   stickers: boolean;
-  maxPerDay: number;
+  autoCollect: boolean;
+  /** 发送表情包/图片的概率 0-1，仅对 sticker 候选生效 */
+  stickerProbability: number;
   librarySize: number;
-  urlTtlHours: number;
-  publicBaseUrl: string;
   maxPerReply: number;
-  /** 文字 + 图片合并成一条 Markdown 消息发送 */
-  inlineWithText: boolean;
-  storage: MediaStorageConfig;
+  image?: ImageGenConfig;
+}
+
+export interface ImageGenConfig {
+  enabled: boolean;
+  providerId?: string;
+  modelId?: string;
+  maxPerDay: number;
+  safeKeywords: string;
+  llmJudge: boolean;
 }
 
 export interface TtsConfig {
@@ -416,7 +412,7 @@ export interface LogEntry {
 }
 
 export type UsageRange = 'today' | '7d' | '30d' | 'all';
-export type UsageKind = 'chat' | 'vision' | 'embedding' | 'tts';
+export type UsageKind = 'chat' | 'vision' | 'embedding' | 'tts' | 'image';
 
 export interface UsageTotals {
   inputTokens: number;
@@ -618,4 +614,53 @@ export function ignorePendingAlias(guildId: string, name: string) {
     `/api/groups/${encodeURIComponent(guildId)}/pending-aliases/ignore`,
     { method: 'POST', body: JSON.stringify({ name }) },
   );
+}
+
+// ================= 素材库 CRUD =================
+
+export interface MediaItem {
+  id: string;
+  imageHash?: string;
+  localFile: string;
+  /** 素材类型：sticker=表情包 / image=普通图片 */
+  kind: 'sticker' | 'image';
+  description: string;
+  note?: string;
+  tags: string[];
+  groupId?: string;
+  senderName?: string;
+  createdAt: number;
+  lastUsedAt?: number;
+  useCount: number;
+  source?: 'vision-auto' | 'manual' | 'image-gen';
+}
+
+export function fetchMediaLibrary() {
+  return api<{ ok: boolean; data: MediaItem[] }>('/api/media-library');
+}
+
+export function createMediaItem(body: { url?: string; base64?: string; description: string; note?: string; tags?: string[] }) {
+  return api<{ ok: boolean; data: MediaItem }>('/api/media-library', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateMediaItem(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>) {
+  return api<{ ok: boolean; data: MediaItem }>(`/api/media-library/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteMediaItem(id: string) {
+  return api<{ ok: boolean }>(`/api/media-library/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function dedupMediaLibrary() {
+  return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number }>('/api/media-library/dedup', {
+    method: 'POST',
+  });
 }

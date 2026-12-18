@@ -626,8 +626,20 @@ export interface ImageGenResult {
   url?: string;
 }
 
-/** 从 providers 列表里找第一个有 image capability 的 provider */
-export function findImageProvider(providers: LLMProvider[]): { provider: LLMProvider; modelId: string } | null {
+/** 从 providers 列表里找第一个有 image capability 的 provider。
+ * 显式指定 providerId / modelId 时优先用它们（但仍然会校验 image capability）。 */
+export function findImageProvider(
+  providers: LLMProvider[],
+  preferredProviderId?: string,
+  preferredModelId?: string,
+): { provider: LLMProvider; modelId: string } | null {
+  if (preferredProviderId) {
+    const p = providers.find((x) => x.id === preferredProviderId && x.apiKey);
+    if (p) {
+      const m = p.models.find((x) => x.id === preferredModelId || (x.capabilities ?? []).includes('image') || x.id.toLowerCase().includes('image') || x.id.toLowerCase().includes('dall'));
+      if (m) return { provider: p, modelId: m.id };
+    }
+  }
   for (const p of providers) {
     if (!p.apiKey) continue;
     const m = p.models.find((x) => (x.capabilities ?? []).includes('image') || x.id.toLowerCase().includes('image') || x.id.toLowerCase().includes('dall'));

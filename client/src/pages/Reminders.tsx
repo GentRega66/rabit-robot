@@ -1,7 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
+import {
+  App as AntdApp,
+  Button,
+  Card,
+  Empty,
+  Input,
+  List,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  ClockCircleOutlined,
+  DeleteOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
 import { api } from '../api';
 import type { GroupProfile, Reminder, ReminderRepeat } from '../api';
-import { Icon } from '../components/NavIcon';
+import PageHeader from '../components/PageHeader';
+
+const { Text } = Typography;
 
 const REPEAT_LABEL: Record<ReminderRepeat, string> = {
   once: '仅一次',
@@ -22,10 +44,11 @@ function fmtTime(ts: number): string {
 }
 
 export default function Reminders() {
+  const { message, modal } = AntdApp.useApp();
+
   const [items, setItems] = useState<Reminder[]>([]);
   const [groups, setGroups] = useState<GroupProfile[]>([]);
   const [loading, setLoading] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     content: '',
@@ -35,11 +58,6 @@ export default function Reminders() {
     target: '',
   });
   const [saving, setSaving] = useState(false);
-
-  const flash = (text: string) => {
-    setNotice(text);
-    setTimeout(() => setNotice(null), 4000);
-  };
 
   const reload = async () => {
     setLoading(true);
@@ -62,8 +80,8 @@ export default function Reminders() {
   );
 
   const add = async () => {
-    if (!form.content.trim()) return flash('先填要提醒的事');
-    if (!form.target) return flash('请选择要发送到哪个群');
+    if (!form.content.trim()) return message.warning('先填要提醒的事');
+    if (!form.target) return message.warning('请选择要发送到哪个群');
     setSaving(true);
     try {
       const r = await api<{ ok: boolean; error?: string }>('/api/reminders', {
@@ -80,9 +98,9 @@ export default function Reminders() {
           userName: '你',
         }),
       }).catch(() => ({ ok: false, error: '请求失败' }));
-      if (!r.ok) return flash(`创建失败：${r.error ?? '未知错误'}`);
+      if (!r.ok) return message.error(`创建失败：${r.error ?? '未知错误'}`);
       setForm({ ...form, content: '' });
-      flash('已创建定时提醒');
+      message.success('已创建定时提醒');
       await reload();
     } finally {
       setSaving(false);
@@ -96,89 +114,85 @@ export default function Reminders() {
       body: JSON.stringify({ enabled: !item.enabled }),
     }).catch(() => null);
     await reload();
+    message.success(item.enabled ? '已停用该提醒' : '已启用该提醒');
   };
 
-  const remove = async (item: Reminder) => {
-    if (!confirm(`删除提醒「${item.content}」？`)) return;
-    await api(`/api/reminders/${item.id}`, { method: 'DELETE' }).catch(() => null);
-    flash('已删除');
-    await reload();
+  const remove = (item: Reminder) => {
+    modal.confirm({
+      title: '删除提醒',
+      content: `删除提醒「${item.content}」？`,
+      okText: '删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        await api(`/api/reminders/${item.id}`, { method: 'DELETE' }).catch(() => null);
+        message.success('已删除');
+        await reload();
+      },
+    });
   };
 
   const test = async (item: Reminder) => {
-    flash('正在试发…');
+    message.info('正在试发…');
     const r = await api<{ ok: boolean; text?: string; error?: string }>(
       `/api/reminders/${item.id}/test`,
       { method: 'POST' },
     ).catch((): { ok: boolean; text?: string; error?: string } => ({ ok: false, error: '请求失败' }));
-    flash(r.ok ? `已发送：${r.text ?? ''}` : `发送失败：${r.error ?? ''}`);
+    if (r.ok) message.success(`已发送：${r.text ?? ''}`);
+    else message.error(`发送失败：${r.error ?? ''}`);
   };
 
   return (
-    <div className="flex flex-col gap-4 h-full min-h-0">
-      <div className="flex items-center justify-between flex-wrap gap-3 shrink-0">
-        <div>
-          <h2 className="text-xl font-bold text-ink-900 inline-flex items-center gap-2">
-            <Icon name="clock" />
-            定时任务
-          </h2>
-          <p className="text-sm text-ink-800/60">
-            在群里说「工作日 18:28 提醒我下班打卡」，机器人会自动建任务；到点用大模型生成提醒并主动发送。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="chip bg-sky2-300/60 text-sky2-600">{items.length} 条</span>
-          <button className="btn-ghost text-xs" onClick={() => void reload()}>
-            <Icon name="refresh" /> 刷新
-          </button>
-        </div>
+    <div style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <PageHeader
+        title="定时任务"
+        description="提醒列表"
+        icon={<ClockCircleOutlined />}
+      />
+
+      <div className="flex items-center justify-end gap-2" style={{ marginTop: -8, marginBottom: 12 }}>
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>{items.length} 条</Tag>
+        <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void reload()}>
+          刷新
+        </Button>
       </div>
 
-      {notice && (
-        <div className="glass rounded-2xl px-4 py-2.5 text-sm text-sky2-600 flex items-center gap-2 shrink-0">
-          <Icon name="sparkles" /> {notice}
-        </div>
-      )}
-
       {/* 新建 */}
-      <div className="glass rounded-2xl p-5 space-y-3 shrink-0">
-        <div className="text-sm font-bold text-ink-900">手动新建</div>
+      <Card size="small" title="手动新建" style={{ marginBottom: 16 }}>
         <div className="grid md:grid-cols-4 gap-3">
           <div className="md:col-span-2">
-            <div className="text-[11px] text-ink-800/60 mb-1">提醒内容</div>
-            <input
-              className="input"
+            <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>提醒内容</Text>
+            <Input
               placeholder="例如：下班打卡"
               value={form.content}
               onChange={(e) => setForm({ ...form, content: e.target.value })}
+              onPressEnter={() => void add()}
             />
           </div>
           <div>
-            <div className="text-[11px] text-ink-800/60 mb-1">时间（HH:mm）</div>
-            <input
-              className="input"
+            <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>时间（HH:mm）</Text>
+            <Input
               type="time"
               value={form.time}
               onChange={(e) => setForm({ ...form, time: e.target.value })}
             />
           </div>
           <div>
-            <div className="text-[11px] text-ink-800/60 mb-1">重复</div>
-            <select
-              className="input"
+            <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>重复</Text>
+            <Select
+              style={{ width: '100%' }}
               value={form.repeat}
-              onChange={(e) => setForm({ ...form, repeat: e.target.value as ReminderRepeat })}
-            >
-              {(Object.keys(REPEAT_LABEL) as ReminderRepeat[]).map((k) => (
-                <option key={k} value={k}>{REPEAT_LABEL[k]}</option>
-              ))}
-            </select>
+              onChange={(v) => setForm({ ...form, repeat: v })}
+              options={(Object.keys(REPEAT_LABEL) as ReminderRepeat[]).map((k) => ({
+                value: k,
+                label: REPEAT_LABEL[k],
+              }))}
+            />
           </div>
           {form.repeat === 'once' && (
             <div>
-              <div className="text-[11px] text-ink-800/60 mb-1">日期</div>
-              <input
-                className="input"
+              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>日期</Text>
+              <Input
                 type="date"
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
@@ -186,79 +200,103 @@ export default function Reminders() {
             </div>
           )}
           <div className={form.repeat === 'once' ? 'md:col-span-2' : 'md:col-span-3'}>
-            <div className="text-[11px] text-ink-800/60 mb-1">发送到</div>
-            <select
-              className="input"
-              value={form.target}
-              onChange={(e) => setForm({ ...form, target: e.target.value })}
-            >
-              <option value="">选择群聊…</option>
-              {targetOptions.map((t) => (
-                <option key={t.value} value={t.value}>{t.label}</option>
-              ))}
-            </select>
+            <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>发送到</Text>
+            <Select
+              style={{ width: '100%' }}
+              value={form.target || undefined}
+              onChange={(v) => setForm({ ...form, target: v })}
+              placeholder="选择群聊…"
+              options={targetOptions}
+            />
           </div>
-          <div className="flex items-end">
-            <button className="btn-primary w-full" disabled={saving} onClick={() => void add()}>
-              <Icon name="plus" /> {saving ? '保存中…' : '创建'}
-            </button>
+          <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+            <Button
+              type="primary"
+              block
+              icon={<PlusOutlined />}
+              loading={saving}
+              onClick={() => void add()}
+            >
+              创建
+            </Button>
           </div>
         </div>
-        <p className="text-[11px] text-ink-800/50">
+        <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 8 }}>
           QQ 群定时提醒属于「主动消息」，需要该群在 QQ 开放平台开通主动消息权限；没有权限时连续失败 3 次会自动停用。
-        </p>
-      </div>
+        </Text>
+      </Card>
 
       {/* 列表 */}
-      <div className="glass rounded-2xl p-5 flex-1 min-h-0 flex flex-col">
-        <h3 className="font-bold text-ink-900 mb-3 shrink-0">全部任务</h3>
-        <div className="space-y-2 overflow-y-auto pr-1 min-h-0">
-          {loading && <div className="text-xs text-ink-800/50 text-center py-6">加载中…</div>}
-          {!loading && items.length === 0 && (
-            <div className="text-xs text-ink-800/50 text-center py-8">
-              还没有定时任务。在群里 @ 机器人说「每晚 22:00 提醒我睡觉」试试。
-            </div>
-          )}
-          {items.map((r) => (
-            <div
-              key={r.id}
-              className={`rounded-2xl border p-3 ${
-                r.enabled ? 'bg-white/70 border-sakura-300/40' : 'bg-white/40 border-ink-800/10 opacity-70'
-              }`}
+      <Card
+        size="small"
+        title="全部任务"
+        style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+        styles={{ body: { flex: 1, minHeight: 0, overflowY: 'auto' } }}
+      >
+        <List
+          split={false}
+          loading={loading}
+          dataSource={items}
+          locale={{
+            emptyText: (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="还没有定时任务。在群里 @ 机器人说「每晚 22:00 提醒我睡觉」试试。"
+              />
+            ),
+          }}
+          renderItem={(r) => (
+            <List.Item
+              style={{
+                display: 'block',
+                padding: 12,
+                marginBottom: 8,
+                border: '1px solid #E7E9F2',
+                borderRadius: 10,
+                background: r.enabled ? '#FFFFFF' : '#FAFAFC',
+                opacity: r.enabled ? 1 : 0.7,
+              }}
             >
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium text-sm text-ink-900">{r.content}</span>
-                <span className="chip bg-sky2-300/40 text-sky2-600 text-[10px]">
-                  {REPEAT_LABEL[r.repeat]} {r.time}
-                </span>
+                <Text strong>{r.content}</Text>
+                <Tag color="purple">{REPEAT_LABEL[r.repeat]} {r.time}</Tag>
                 {!r.enabled && (
-                  <span className="chip bg-cream-200 text-ink-800/60 text-[10px]">
-                    {r.blocked ? '发送失败已停用' : '已停用'}
-                  </span>
+                  <Tag>{r.blocked ? '发送失败已停用' : '已停用'}</Tag>
                 )}
-                {r.sessionName && (
-                  <span className="chip bg-cream-200 text-ink-800/70 text-[10px]">{r.sessionName}</span>
-                )}
-                <span className="text-[10px] text-ink-800/40">
+                {r.sessionName && <Tag>{r.sessionName}</Tag>}
+                <Text type="secondary" style={{ fontSize: 10 }}>
                   下次 {fmtTime(r.nextRunAt)} · 已发 {r.sentCount} 次
-                </span>
-                <div className="ml-auto flex items-center gap-1.5">
-                  <button className="btn-ghost text-[11px]" onClick={() => void test(r)}>试发</button>
-                  <button className="btn-ghost text-[11px]" onClick={() => void toggle(r)}>
-                    {r.enabled ? '停用' : '启用'}
-                  </button>
-                  <button className="btn-ghost text-[11px] text-sakura-500" onClick={() => void remove(r)}>
-                    <Icon name="trash" size={12} />
-                  </button>
+                </Text>
+                <div style={{ marginLeft: 'auto' }}>
+                  <Space size={4}>
+                    <Switch
+                      size="small"
+                      checked={r.enabled}
+                      onChange={() => void toggle(r)}
+                      title={r.enabled ? '停用' : '启用'}
+                    />
+                    <Button size="small" icon={<SendOutlined />} onClick={() => void test(r)}>
+                      试发
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      title="删除提醒"
+                      onClick={() => remove(r)}
+                    />
+                  </Space>
                 </div>
               </div>
               {r.repeat === 'once' && r.date && (
-                <div className="text-[10px] text-ink-800/40 mt-1">日期：{r.date}</div>
+                <Text type="secondary" style={{ fontSize: 10, display: 'block', marginTop: 4 }}>
+                  日期：{r.date}
+                </Text>
               )}
-            </div>
-          ))}
-        </div>
-      </div>
+            </List.Item>
+          )}
+        />
+      </Card>
     </div>
   );
 }
