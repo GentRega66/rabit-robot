@@ -118,6 +118,62 @@ export class QQAdapter {
     return this.client.getBotGroupState(groupOpenid);
   }
 
+  /**
+   * 发群聊 Markdown 消息（文字 + 图片可以合并在同一条里）。
+   * QQ 官方 markdown 支持 ![alt](公网url)，平台会下载转存；频道不适用时自动按群发。
+   * 失败返回 false，由调用方退回「先发文字、再逐张发图」的老链路。
+   */
+  async sendMarkdown(
+    target: string,
+    markdown: string,
+    replyMessageId?: string,
+    msgSeq?: number,
+  ): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      try {
+        await this.client.sendChannelMarkdown(target, markdown, replyMessageId);
+        logger.info(`[QQ] ✅ 图文发送成功（频道）target=${target.slice(0, 8)}…`);
+      } catch {
+        await this.client.sendGroupMarkdown(target, markdown, replyMessageId, msgSeq);
+        logger.info(`[QQ] ✅ 图文发送成功（群）target=${target.slice(0, 8)}…`);
+      }
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 图文消息发送失败（将退回分开发送）: ${String(e?.message ?? e).slice(0, 160)}`);
+      return false;
+    }
+  }
+
+  /**
+   * 发送图片（二进制直传，≤5MB）。
+   * 表情包等有本地备份的图片走这里：不依赖公网 URL，也不会因 QQ 图链过期而发不出去。
+   * 实测 multipart 会被网关拒绝（40093007），官方可用的是 JSON 里的 file_data（base64）。
+   */
+  async sendMediaBuffer(
+    target: string,
+    data: Buffer,
+    fileName: string,
+    dm = false,
+    replyMessageId?: string,
+    msgSeq?: number,
+    fileType = 1,
+  ): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      const fileInfo = dm
+        ? await this.client.uploadPrivateMediaData(target, data, fileName, fileType)
+        : await this.client.uploadGroupMediaData(target, data, fileName, fileType);
+      if (dm) await this.client.sendPrivateMedia(target, fileInfo, replyMessageId, msgSeq);
+      else await this.client.sendGroupMedia(target, fileInfo, replyMessageId, msgSeq);
+      logger.info(`[QQ] ✅ 富媒体发送成功（二进制 ${Math.round(data.length / 1024)}KB）target=${target.slice(0, 8)}…`);
+      return true;
+    } catch (e: any) {
+      logger.warn(`[QQ] 富媒体发送失败（二进制）: ${String(e?.message ?? e).slice(0, 200)}`);
+      return false;
+    }
+  }
+
   /** 发送图片等富媒体（先按 URL 上传，再以 msg_type=7 回复） */
   async sendMedia(
     groupOpenid: string,

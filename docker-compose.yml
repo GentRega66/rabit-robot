@@ -36,8 +36,9 @@ services:
       - HOME=/root
 
     # 等 QQ 网关连接、bot 进程 fork 出来才算健康
+    # 除了 HTTP API 能通，还检查容器内 node 进程数（防异常多开）
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:7788/api/stats"]
+      test: ["CMD", "/app/healthcheck.sh"]
       interval: 30s
       timeout: 5s
       retries: 3

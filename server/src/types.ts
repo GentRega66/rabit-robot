@@ -135,6 +135,8 @@ export interface BotContext {
   };
   /** 直接调用当前激活的大模型（插件生成内容用，不走人格对话） */
   complete?(prompt: string, opts?: { system?: string; temperature?: number; maxTokens?: number }): Promise<string>;
+  /** 直接发二进制图片到 QQ（插件生图用） */
+  sendImageBuffer?(channelId: string, buffer: Buffer, fileName: string, opts?: { dm?: boolean; replyMessageId?: string }): Promise<boolean>;
   /** 当前已加载的插件列表（供 help 菜单等使用） */
   pluginsList?: ReadonlyArray<{ id: string; name: string; description?: string }>;
 }
@@ -305,6 +307,8 @@ export interface MediaConfig {
   publicBaseUrl: string;
   /** 单条回复最多发几张图 */
   maxPerReply: number;
+  /** 文字和图片合并成一条消息（Markdown 图文）；关闭则先发文字、再逐张发图 */
+  inlineWithText: boolean;
   /** 图片存储（对象存储或自建公网） */
   storage: MediaStorageConfig;
 }
