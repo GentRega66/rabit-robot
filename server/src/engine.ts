@@ -41,6 +41,8 @@ export class NewBotEngine {
   public qq!: QQAdapter;
   public plugins = new PluginManager();
   private adapter!: ChatAdapter;
+  /** 引擎是否处于运行状态（控制台可以单独存活，机器人可以随时启停） */
+  private running = false;
   public ctx!: BotContext;
   public groupStore = new GroupStore();
   public mediaLibrary = new MediaLibrary();
@@ -204,6 +206,7 @@ export class NewBotEngine {
     this.proactive.start();
     this.inner.start();
 
+    this.running = true;
     logger.info('✨ Rabbit Robot 就绪，等消息进来啦～');
   }
 
@@ -232,6 +235,8 @@ export class NewBotEngine {
   }
 
   async stop() {
+    if (!this.running) return;
+    this.running = false;
     // 退出前把没整理的记忆写掉，避免重启丢最后几句
     await this.flushAllMemory();
     this.reminders?.stop();
@@ -248,9 +253,15 @@ export class NewBotEngine {
   async reloadConfig(next: BotConfig) {
     const prevQQ = { ...this.config.qq };
     this.config = next;
+    // 机器人处于停止状态时只更新配置，不重新拉起定时/主动搭话/QQ 连接
+    if (!this.running) {
+      this.knowledge.setConfig(next);
+      logger.info('[engine] 机器人处于停止状态，仅更新配置（点「启动」后生效）');
+      return;
+    }
     this.mem0 = new Mem0Client(next);
     this.knowledge.setConfig(next);
-    this.mood.setConfig(next);
+    this.mood?.setConfig(next);
     this.inner?.setConfig(next);
     await this.plugins.destroyAll();
     const builtinDir = BUILTIN_PLUGIN_DIR;

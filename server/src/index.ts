@@ -32,6 +32,10 @@ import {
   removeBot,
   autoStartBots,
   findCredentialConflict,
+  setSelfLifecycle,
+  setSelfRunning,
+  isSelfRunning,
+  desiredRunningOf,
   type SyncKey,
 } from './bots.js';
 
@@ -53,6 +57,18 @@ if (process.env.RABBIT_PORT) {
 }
 let engine = new NewBotEngine(config);
 const syncer = new GitSyncer(() => engine, () => config);
+
+// 当前进程内机器人的启停实现：控制台进程本身也是一个普通机器人，可随时启停（控制台继续存活）
+setSelfLifecycle({
+  start: async () => {
+    await engine.start();
+    syncer.start();
+  },
+  stop: async () => {
+    syncer.stop();
+    await engine.stop();
+  },
+});
 
 // ---------- Config（脱敏只用于日志，GET 返回完整值） ----------
 function maskKey(key: string): string {
@@ -312,6 +328,7 @@ app.get('/api/bot-info', (_req, res) => {
     port: config.server.port,
     name: config.persona?.name ?? '',
     canManage: IS_MANAGER,
+    running: isSelfRunning(),
   });
 });
 
@@ -324,7 +341,7 @@ app.get('/api/bots', async (_req, res) => {
 });
 
 app.post('/api/bots', async (req, res) => {
-  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台创建' });
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请在控制台创建' });
   try {
     const b = req.body ?? {};
     const result = await createBot({
@@ -341,7 +358,7 @@ app.post('/api/bots', async (req, res) => {
 });
 
 app.post('/api/bots/:id/start', async (req, res) => {
-  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请在控制台操作' });
   try {
     const ok = await startBot(req.params.id);
     res.json({ ok, bots: await listBots() });
@@ -351,7 +368,7 @@ app.post('/api/bots/:id/start', async (req, res) => {
 });
 
 app.post('/api/bots/:id/stop', async (req, res) => {
-  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请在控制台操作' });
   try {
     await stopBot(req.params.id);
     res.json({ ok: true, bots: await listBots() });
@@ -361,7 +378,7 @@ app.post('/api/bots/:id/stop', async (req, res) => {
 });
 
 app.delete('/api/bots/:id', async (req, res) => {
-  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请从主机器人控制台操作' });
+  if (!IS_MANAGER) return res.status(403).json({ ok: false, error: '请在控制台操作' });
   try {
     await removeBot(req.params.id);
     res.json({ ok: true, bots: await listBots() });
@@ -553,6 +570,7 @@ app.post('/api/restart', async (_req, res) => {
     engine = new NewBotEngine(config);
     await engine.start();
     syncer.start();
+    setSelfRunning(true);
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ ok: false, error: err.message });
@@ -1382,10 +1400,14 @@ server.listen(config.server.port, config.server.host, async () => {
     logger.error(
       `[bots] 凭据冲突：${startupConflict.field === 'appId' ? 'AppID' : 'AppSecret'} 与机器人「${startupConflict.botName}」相同，已阻止连接 QQ，请在配置页修改`,
     );
+  } else if (!desiredRunningOf(BOT_ID)) {
+    // 用户上次手动停过这个机器人：控制台照常启动，但不拉起引擎
+    logger.info(`[bots] ${BOT_ID} 上次为已停止状态，本次不自动启动（控制台可用，可在机器人管理里点「启动」）`);
   } else {
     try {
       await engine.start();
       syncer.start();
+      setSelfRunning(true);
     } catch (err) {
       logger.error('[engine] 启动失败', err);
     }

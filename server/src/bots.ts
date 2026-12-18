@@ -25,6 +25,8 @@ export interface BotEntry {
   createdAt: number;
   /** 子进程 pid（主机器人不使用） */
   pid?: number;
+  /** 用户期望的运行状态：false = 手动停过，重启控制台后不要自动拉起 */
+  desiredRunning?: boolean;
 }
 
 interface Registry {
@@ -97,6 +99,37 @@ const DATA_COPIES: Partial<Record<SyncKey, string[]>> = {
 
 const children = new Map<string, ChildProcess>();
 
+/** 当前进程内机器人的引擎运行状态（控制台进程本身也有启停） */
+let selfRunning = false;
+/** 当前进程内机器人的启停实现，由 index.ts 注入 */
+let selfLifecycle: { start: () => Promise<void>; stop: () => Promise<void> } | null = null;
+
+export function setSelfRunning(v: boolean) {
+  selfRunning = v;
+}
+
+export function isSelfRunning(): boolean {
+  return selfRunning;
+}
+
+export function setSelfLifecycle(h: { start: () => Promise<void>; stop: () => Promise<void> }) {
+  selfLifecycle = h;
+}
+
+/** 上次退出前用户希望这个机器人是运行还是停止 */
+export function desiredRunningOf(id: string): boolean {
+  const b = readRegistry().bots.find((x) => x.id === id);
+  return b ? b.desiredRunning !== false : true;
+}
+
+function setDesiredRunning(id: string, v: boolean) {
+  const reg = readRegistry();
+  const b = reg.bots.find((x) => x.id === id);
+  if (!b) return;
+  b.desiredRunning = v;
+  writeRegistry(reg);
+}
+
 function abs(p: string): string {
   return path.isAbsolute(p) ? p : path.resolve(APP_ROOT, p);
 }
@@ -104,7 +137,7 @@ function abs(p: string): string {
 function primaryEntry(): BotEntry {
   return {
     id: 'main',
-    name: '主机器人',
+    name: '默认机器人',
     port: Number(process.env.RABBIT_PORT) || 7788,
     configPath: path.relative(APP_ROOT, path.resolve(process.cwd(), 'config.local.yaml')),
     dataDir: path.relative(APP_ROOT, DATA_DIR),
@@ -116,7 +149,13 @@ function primaryEntry(): BotEntry {
 function readRegistry(): Registry {
   try {
     const raw = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf-8'));
-    if (raw?.version === 1 && Array.isArray(raw.bots)) return raw;
+    if (raw?.version === 1 && Array.isArray(raw.bots)) {
+      // 旧版本把当前进程叫「主机器人」，现在不分主次，统一显示为「默认机器人」
+      for (const b of raw.bots) {
+        if (b?.isPrimary && b.name === '主机器人') b.name = '默认机器人';
+      }
+      return raw;
+    }
   } catch {
     /* 首次运行 */
   }
@@ -197,7 +236,8 @@ export async function listBots() {
       appId: q.appId,
       appIdMasked: q.appId ? `${q.appId.slice(0, 4)}${'●'.repeat(Math.max(0, q.appId.length - 6))}${q.appId.slice(-2)}` : '',
       createdAt: b.createdAt,
-      running: b.isPrimary ? true : await alive(b),
+      running: b.id === BOT_ID ? selfRunning : await alive(b),
+      desiredRunning: b.desiredRunning !== false,
       self: b.id === BOT_ID,
     });
   }
@@ -348,8 +388,21 @@ export async function startBot(id: string): Promise<boolean> {
   const reg = readRegistry();
   const entry = reg.bots.find((b) => b.id === id);
   if (!entry) throw new Error('机器人不存在');
-  if (entry.isPrimary || entry.id === BOT_ID) return true;
-  if (await alive(entry)) return true;
+
+  // 当前控制台进程自己也是普通机器人：只启停引擎，不重启进程
+  if (entry.id === BOT_ID) {
+    if (selfRunning) return true;
+    if (!selfLifecycle) throw new Error('当前机器人还在启动中，请稍后再试');
+    await selfLifecycle.start();
+    setSelfRunning(true);
+    setDesiredRunning(id, true);
+    logger.info(`[bots] 启动 ${id}（当前进程内）`);
+    return true;
+  }
+  if (await alive(entry)) {
+    setDesiredRunning(id, true);
+    return true;
+  }
 
   const script = path.join(APP_ROOT, 'server', 'dist', 'index.js');
   if (!fs.existsSync(script)) throw new Error('未找到 server/dist/index.js，请先构建');
@@ -386,6 +439,7 @@ export async function startBot(id: string): Promise<boolean> {
   writeRegistry(latest);
 
   logger.info(`[bots] 启动 ${id} port=${entry.port} pid=${entry.pid}`);
+  setDesiredRunning(id, true);
 
   // 等端口就绪，避免前端立刻打开空白页
   for (let i = 0; i < 30; i++) {
@@ -400,7 +454,17 @@ export async function stopBot(id: string): Promise<boolean> {
   const reg = readRegistry();
   const entry = reg.bots.find((b) => b.id === id);
   if (!entry) throw new Error('机器人不存在');
-  if (entry.isPrimary || entry.id === BOT_ID) throw new Error('主机器人不能在这里停止');
+
+  // 当前控制台进程自己也是普通机器人：只停引擎，控制台继续可用
+  if (entry.id === BOT_ID) {
+    if (!selfRunning) return true;
+    if (!selfLifecycle) throw new Error('当前机器人还在启动中，请稍后再试');
+    await selfLifecycle.stop();
+    setSelfRunning(false);
+    setDesiredRunning(id, false);
+    logger.info(`[bots] 停止 ${id}（当前进程内，控制台继续运行）`);
+    return true;
+  }
 
   const child = children.get(id);
   child?.kill('SIGTERM');
@@ -414,6 +478,7 @@ export async function stopBot(id: string): Promise<boolean> {
     }
   }
   entry.pid = 0;
+  entry.desiredRunning = false;
   writeRegistry(reg);
   logger.info(`[bots] 停止 ${id}`);
   return true;
@@ -423,7 +488,8 @@ export async function removeBot(id: string): Promise<void> {
   const reg = readRegistry();
   const entry = reg.bots.find((b) => b.id === id);
   if (!entry) throw new Error('机器人不存在');
-  if (entry.isPrimary || entry.id === BOT_ID) throw new Error('主机器人不能删除');
+  // 控制台就运行在这个机器人的配置上，删掉会直接把它弄坏
+  if (entry.id === BOT_ID) throw new Error('控制台所在的机器人不能删除');
 
   await stopBot(id);
   const latest = readRegistry();
@@ -439,12 +505,16 @@ export async function removeBot(id: string): Promise<void> {
   logger.info(`[bots] 已删除 ${id}`);
 }
 
-/** 管理器启动时，把已登记的从机器人拉起来 */
+/** 管理器启动时，把上次处于运行状态的机器人拉起来（用户手动停过的不拉） */
 export async function autoStartBots() {
   if (!IS_MANAGER) return;
   const reg = readRegistry();
   for (const b of reg.bots) {
     if (b.isPrimary) continue;
+    if (b.desiredRunning === false) {
+      logger.info(`[bots] ${b.id} 上次为已停止状态，跳过自动启动`);
+      continue;
+    }
     try {
       await startBot(b.id);
     } catch (e: any) {

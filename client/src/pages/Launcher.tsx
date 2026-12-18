@@ -265,7 +265,7 @@ function BotCard({
             <Title level={5} style={{ margin: 0 }}>
               {bot.name}
             </Title>
-            {bot.isPrimary && <Tag color="gold">主机器人</Tag>}
+            {isSelf && <Tag color="blue">当前控制台</Tag>}
           </Space>
           <Text
             type="secondary"
@@ -278,7 +278,7 @@ function BotCard({
       </div>
 
       <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 16 }}>
-        <Button type="primary" block icon={<HomeOutlined />} disabled={!bot.running} onClick={handleOpen}>
+        <Button type="primary" block icon={<HomeOutlined />} disabled={!bot.running && !isSelf} onClick={handleOpen}>
           打开管理界面
         </Button>
         <Row gutter={8}>
@@ -322,7 +322,7 @@ function CreateBotModal({
   onCreated: () => void | Promise<void>;
 }) {
   const [form] = Form.useForm<CreateBotFormValues>();
-  const defaultSourceBotId = bots.find((b) => b.isPrimary)?.id ?? '';
+  const defaultSourceBotId = bots[0]?.id ?? '';
   const watchedSourceBotId = Form.useWatch('sourceBotId', form);
   const sourceBotId = watchedSourceBotId ?? defaultSourceBotId;
   const [submitting, setSubmitting] = useState(false);

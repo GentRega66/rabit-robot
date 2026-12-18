@@ -160,8 +160,7 @@ export default function Bots() {
                 <Title level={5} style={{ margin: 0 }}>
                   {b.name}
                 </Title>
-                {b.isPrimary && <Tag color="gold">主机器人</Tag>}
-                {b.self && !b.isPrimary && <Tag color="blue">当前</Tag>}
+                {b.self && <Tag color="blue">当前控制台</Tag>}
                 <Badge status={b.running ? 'processing' : 'default'} text={b.running ? '运行中' : '已停止'} />
               </Space>
               <Text
@@ -175,12 +174,12 @@ export default function Bots() {
                 <Button
                   type="primary"
                   icon={<HomeOutlined />}
-                  disabled={!b.running}
+                  disabled={!b.running && !b.self}
                   onClick={() => window.open(urlOf(b.port), '_blank', 'noopener')}
                 >
                   打开管理界面
                 </Button>
-                {data?.canManage && !b.isPrimary && (
+                {data?.canManage && (
                   <>
                     <Button
                       loading={busy === b.id}
@@ -189,14 +188,16 @@ export default function Bots() {
                     >
                       {busy === b.id ? '处理中…' : b.running ? '停止' : '启动'}
                     </Button>
-                    <Button
-                      danger
-                      icon={<DeleteOutlined />}
-                      disabled={busy === b.id}
-                      onClick={() => confirmRemove(b)}
-                    >
-                      删除
-                    </Button>
+                    {!b.self && (
+                      <Button
+                        danger
+                        icon={<DeleteOutlined />}
+                        disabled={busy === b.id}
+                        onClick={() => confirmRemove(b)}
+                      >
+                        删除
+                      </Button>
+                    )}
                   </>
                 )}
               </Space>
@@ -211,11 +212,11 @@ export default function Bots() {
             image={<RobotOutlined style={{ fontSize: 40, color: '#6E62B8' }} />}
             description={
               <div style={{ maxWidth: 520, margin: '0 auto' }}>
-                <Text strong>目前只有主机器人</Text>
+                <Text strong>目前只有默认机器人</Text>
                 <Paragraph type="secondary" style={{ fontSize: 12, marginTop: 4, marginBottom: 0 }}>
                   {data.canManage
                     ? '点击右上角「新增机器人」，为第二个 QQ 机器人创建独立的管理界面。两个机器人的 AppID 和 AppSecret 不能相同。'
-                    : '请回到主机器人的控制台创建新的机器人。'}
+                    : '请回到控制台创建新的机器人。'}
                 </Paragraph>
               </div>
             }
@@ -255,7 +256,7 @@ function CreateBotModal({
   onCreated: () => void | Promise<void>;
 }) {
   const [form] = Form.useForm<CreateBotFormValues>();
-  const defaultSourceBotId = bots.find((b) => b.isPrimary)?.id ?? '';
+  const defaultSourceBotId = bots[0]?.id ?? '';
   const watchedSourceBotId = Form.useWatch('sourceBotId', form);
   const sourceBotId = watchedSourceBotId ?? defaultSourceBotId;
   const [submitting, setSubmitting] = useState(false);
