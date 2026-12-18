@@ -2199,7 +2199,8 @@ function InteractTab({
 
       <Card title="情绪状态机" icon={<HeartOutlined />}>
         <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-          让她有自己的心情，而不是每条消息都一个语气。心情 / 压力 / 疲惫会随聊天慢慢变化，
+          让她有自己的心情，而不是每条消息都一个语气。只有<Text strong>明确针对她</Text>的消息（@她或叫她名字）
+          才会影响心情 / 压力 / 疲惫——被夸会开心、被骂才会低落，普通聊天不会推动数值；
           而且<Text strong>好感是按人分开记的</Text>——谁惹她不高兴只算在谁头上，不会迁怒别人。
         </Paragraph>
         <Checkbox label="启用情绪状态机" checked={cfg.mood.enabled} onChange={(v) => setMood('enabled', v)} />

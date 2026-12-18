@@ -345,17 +345,17 @@ export interface Mem0Config {
 export interface MoodConfig {
   /** 是否启用情绪状态机 */
   enabled?: boolean;
-  /** 每次 apply 的增量系数 */
+  /** 每次情绪事件 apply 的增量系数（仅 POS/NEG 事件生效，NEU 不推动数值；同会话带冷却） */
   deltas?: {
-    joyPos?: number;
-    joyNeg?: number;
-    joyNeu?: number;
-    stressPos?: number;
-    stressNeg?: number;
-    fatigueNeg?: number;       // NEG 消息涨疲惫
-    fatigueActivity?: number;   // 活跃观察计数每次涨
-    fatiguePosRelax?: number;  // POS 消息反而让疲惫微降
-    affinityDelta?: number;
+    joyPos?: number;           // 被夸/被感谢时心情上涨
+    joyNeg?: number;           // 被骂/被指责时心情下跌
+    joyNeu?: number;           // 已废弃：apply 不再引用，仅为兼容旧配置保留
+    stressPos?: number;        // 被友好对待时压力下降
+    stressNeg?: number;        // 被针对辱骂/攻击时压力上涨（夜间 ×1.2）
+    fatigueNeg?: number;       // 被针对时疲惫上涨（夜间 ×1.2）
+    fatigueActivity?: number;  // 已废弃：apply 不再引用，仅为兼容旧配置保留（不再按说话频率累计）
+    fatiguePosRelax?: number;  // 被夸/被感谢时疲惫微降
+    affinityDelta?: number;    // 对说话人的好感增减（乘以情绪倾向 ±1）
   };
   /** 长时间不说话向基线收敛的半衰期（小时），默认 4 */
   halfLifeHours?: number;

@@ -40,10 +40,11 @@ function deepDefaults<T extends object>(target: Partial<T> | undefined, base: T)
 
 function resolveCfg(cfg: MoodConfig | undefined) {
   const d = deepDefaults(cfg?.deltas, {
-    joyPos: 6, joyNeg: -6, joyNeu: 1,
-    stressPos: -6, stressNeg: 6,              // 原 10 → 6（NEG 压减幅）
-    fatigueNeg: 4, fatigueActivity: 1, fatiguePosRelax: -4, // 与 config.ts 对齐
-    affinityDelta: 5,
+    joyPos: 4, joyNeg: -4, joyNeu: 0,              // 新默认；joyNeu 已废弃（NEU 不推动情绪）
+    stressPos: -4, stressNeg: 4,                    // 新默认：只在被针对时按事件推进
+    fatigueNeg: 2, fatigueActivity: 0,              // fatigueActivity 已废弃（不再按活跃累计）
+    fatiguePosRelax: -3,
+    affinityDelta: 3,
   });
   const b = deepDefaults(cfg?.baseline, { joy: 55, stress: 15, fatigue: 5, affinity: 50 });
   const t = deepDefaults(cfg?.thresholds, {
@@ -70,9 +71,16 @@ function isNight(hours: Array<[number, number]> | number[][]): boolean {
   });
 }
 
+/** 同会话 NEG 情绪事件冷却（10 分钟） */
+const NEG_COOLDOWN_MS = 600_000;
+/** 同会话 POS 情绪事件冷却（3 分钟） */
+const POS_COOLDOWN_MS = 180_000;
+
 export class MoodStore {
   private states: Record<string, MoodState> = {};
   private lastClassifyAt: Record<string, number> = {};
+  private lastNegAt: Record<string, number> = {};
+  private lastPosAt: Record<string, number> = {};
   private filePath: string;
   private saveTimer?: NodeJS.Timeout;
 
@@ -89,50 +97,61 @@ export class MoodStore {
     return this.config.mood?.enabled !== false;
   }
 
-  /** 观察一条用户消息（异步判定情绪，不阻塞回复；同会话 45s 内最多判一次） */
+  /** 机器人名字（优先当前人格模式的 name，为空回退另一个） */
+  private botName(): string {
+    const c = this.config;
+    const primary = c.personaMode === 'emergent' ? c.emergentPersona?.name : c.persona?.name;
+    const secondary = c.personaMode === 'emergent' ? c.persona?.name : c.emergentPersona?.name;
+    return (primary ?? '').trim() || (secondary ?? '').trim();
+  }
+
+  /** 观察一条用户消息（异步判定情绪，不阻塞回复；同会话 45s 内最多判一次）
+   *  只对可能针对机器人本人的消息做判定（@机器人 / 叫了机器人名字，私聊恒 atBot=true）。 */
   observe(key: string, msg: ChatMessage) {
     if (!this.enabled || msg.content.trim().length < 2) return;
     const now = Date.now();
     if (now - (this.lastClassifyAt[key] ?? 0) < 45_000) return;
+
+    const botName = this.botName();
+    const addressed = msg.atBot === true || (botName.length > 0 && msg.content.includes(botName));
+    if (!addressed) return;
 
     const provider = getActiveProvider(this.config);
     const modelId = this.config.activeLLM.modelId;
     if (!provider?.apiKey || !modelId) return;
 
     this.lastClassifyAt[key] = now;
-    void this.classify(provider, modelId, msg.content)
+    void this.classify(provider, modelId, msg.content, botName, msg.atBot === true)
       .then((s) => {
         if (s !== null) this.apply(key, msg.userId, s);
       })
       .catch(() => {});
   }
 
-  /** 根据情绪倾向推进状态 */
+  /** 根据情绪倾向推进状态：事件驱动 + 同会话冷却 + 中性完全不动 */
   apply(key: string, userId: string, sentiment: Sentiment) {
+    if (sentiment === 0) return;
+    const now = Date.now();
+    if (sentiment < 0) {
+      if (now - (this.lastNegAt[key] ?? 0) < NEG_COOLDOWN_MS) return;
+    } else {
+      if (now - (this.lastPosAt[key] ?? 0) < POS_COOLDOWN_MS) return;
+    }
+
     const s = this.get(key);
     const { deltas, baseline, nightHours } = resolveCfg(this.config.mood);
     const nightMul = isNight(nightHours) ? 1.2 : 1; // 原 1.5 → 1.2（夜间加倍太狠）
 
-    // 心情：POS 涨 / NEG 跌 / NEU 微涨（避免长期平在一处）
-    if (sentiment > 0) s.joy = clamp(s.joy + deltas.joyPos);
-    else if (sentiment < 0) s.joy = clamp(s.joy + deltas.joyNeg);
-    else s.joy = clamp(s.joy + deltas.joyNeu);
-
-    // 压力：NEG 涨，POS 卸压，NEU 不动
-    if (sentiment < 0) s.stress = clamp(s.stress + deltas.stressNeg * nightMul);
-    else if (sentiment > 0) s.stress = clamp(s.stress + deltas.stressPos);
-
-    // 疲惫：NEG 消息涨、POS 消息让疲惫微降（人在放松时不会越聊越累）
-    // 活跃累计只在 NEG/NEU 加，POS 消息（大家聊开心了）不会额外"活跃累"
-    // 夜间 NEG 累加倍（更符合"深夜烦心越熬越累"），活跃不累加
-    if (sentiment < 0) {
-      s.fatigue = clamp(s.fatigue + deltas.fatigueNeg * nightMul);
-      s.fatigue = clamp(s.fatigue + deltas.fatigueActivity * nightMul);
-    } else if (sentiment > 0) {
+    if (sentiment > 0) {
+      s.joy = clamp(s.joy + deltas.joyPos);
+      s.stress = clamp(s.stress + deltas.stressPos);
       s.fatigue = clamp(s.fatigue + deltas.fatiguePosRelax);
+      this.lastPosAt[key] = now;
     } else {
-      // NEU：只有活跃不累加，情绪本身不动
-      s.fatigue = clamp(s.fatigue + deltas.fatigueActivity);
+      s.joy = clamp(s.joy + deltas.joyNeg);
+      s.stress = clamp(s.stress + deltas.stressNeg * nightMul);
+      s.fatigue = clamp(s.fatigue + deltas.fatigueNeg * nightMul);
+      this.lastNegAt[key] = now;
     }
 
     // 对当前说话人的好感：正面涨 / 负面跌
@@ -221,11 +240,29 @@ export class MoodStore {
 
   // ---------- 内部 ----------
 
-  private async classify(provider: LLMProvider, modelId: string, content: string): Promise<Sentiment | null> {
+  private async classify(
+    provider: LLMProvider,
+    modelId: string,
+    content: string,
+    botName: string,
+    atBot: boolean,
+  ): Promise<Sentiment | null> {
+    const system = [
+      '你在帮一个 QQ 群里的机器人判断一条消息是不是在针对它本人表达情绪。',
+      '',
+      `机器人名字：${botName || '（未命名）'}`,
+      `这条消息是否直接 @ 了机器人：${atBot ? '是' : '否'}`,
+      '',
+      '- NEG：明确在辱骂、指责、嫌弃、攻击机器人本人（例："你真笨"、"闭嘴"、"你好烦"）',
+      '- POS：明确在夸奖、感谢、喜欢、友好地调侃机器人本人（例："好可爱"、"谢谢你"、"喜欢你"）',
+      '- NEU：其他一切情况——聊自己的事、吐槽生活、抱怨别人、说累说烦但不是在说机器人、普通闲聊、拿不准',
+      '',
+      '只输出一个词：POS / NEG / NEU。不要解释。',
+    ].join('\n');
     const raw = await chat(provider, {
       model: modelId,
       messages: [
-        { role: 'system', content: '判断这句话的情绪倾向，只输出一个词：POS / NEG / NEU。不要解释。' },
+        { role: 'system', content: system },
         { role: 'user', content: content.slice(0, 200) },
       ],
       max_tokens: 4,

@@ -79,15 +79,16 @@ export const schema = z.object({
   mood: z.object({
     enabled: z.boolean().default(true),
     deltas: z.object({
-      joyPos: z.number().default(6),
-      joyNeg: z.number().default(-6),
-      joyNeu: z.number().default(1),
-      stressPos: z.number().default(-6),
-      stressNeg: z.number().default(10),
-      fatigueNeg: z.number().default(4),          // NEG 消息涨疲惫（砍半）
-      fatigueActivity: z.number().default(1),     // 活跃累计（砍半）
-      fatiguePosRelax: z.number().default(-4),    // POS 消息让疲惫微降（略微加大）
-      affinityDelta: z.number().default(5),
+      // 新默认：事件驱动（只在被针对时推进）+ 同会话冷却 + 中性不动
+      joyPos: z.number().default(4),
+      joyNeg: z.number().default(-4),
+      joyNeu: z.number().default(0),              // 已废弃：apply 不再使用（NEU 不推动情绪）
+      stressPos: z.number().default(-4),
+      stressNeg: z.number().default(4),
+      fatigueNeg: z.number().default(2),
+      fatigueActivity: z.number().default(0),     // 已废弃：apply 不再使用（不再按活跃累计）
+      fatiguePosRelax: z.number().default(-3),
+      affinityDelta: z.number().default(3),
     }).default({}),
     halfLifeHours: z.number().default(2),         // 衰减加快（原 4h → 2h）
     baseline: z.object({
