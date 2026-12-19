@@ -455,10 +455,9 @@ export class NewBotEngine {
     const hadImages = hasImage;
 
     // ===== 1.5 自我认知：@的是别的机器人就完全不响应 =====
-    // 多机器人同群（爱弥斯 AppID=1903682141 + 氖喵 AppID=1906595601）时，
-    // QQ 网关把 GROUP_AT_MESSAGE_CREATE 推给所有监听该群的 bot。
-    // Adapter 层对比了 mentions[] 里的 bot id 和自己的 appId，
-    // 如果 mentionsOtherBot=true 且 atBot=false → 这条 @ 明确不是给自己的。
+    // 多机器人同群时，一条 @ 别人机器人的消息也会推到本机器人这里。
+    // Adapter 层用官方 mentions[].is_you 判断「这条 @ 是不是给我的」：
+    // mentionsOtherBot=true 且 atBot=false → 明确 @ 的是别的机器人。
     // 直接跳过，不进插件 dispatch、不进 replyGate、不让 LLM 瞎接话。
     if (msg.mentionsOtherBot && !msg.atBot) {
       logger.info(
@@ -509,7 +508,8 @@ export class NewBotEngine {
     // 正确顺序：先 dispatch，只在插件真拦截成功时才标记锁。
     const hit = await this.plugins.dispatch(msg, this.ctx);
     if (hit) {
-      if (!tryAcquire(key, 'plugin')) {
+      // 锁必须精确到「这一条消息」：只按群加锁会让本机器人在窗口内挡掉自己后续的消息
+      if (!tryAcquire(key, `plugin:${contentKey(msg.content)}`)) {
         // 极罕见竞态：另一个进程刚好也拦截了同一条命令 → 去重掉我们这一次
         logger.debug(`[engine] 插件拦截了消息，但跨进程去重锁被他人持有，本次跳过`);
         return;
@@ -663,7 +663,8 @@ export class NewBotEngine {
       let plus: string | null = null;
       // 窗口 30 秒：should-reply 的 LLM 判定可能耗时十几秒，
       // 两个进程处理同一条消息的时间差很容易超过 5 秒，窗口太短等于没锁
-      if (!tryAcquire(key, 'repeat', 30_000)) {
+      // ⚠️ 锁 key 必须带上「这一条消息」的内容，只按群加锁会把自己的后续消息一起挡掉
+      if (!tryAcquire(key, `repeat:${contentKey(msg.content)}`, 30_000)) {
         logger.debug(`[engine] 复读去重跳过（群内另一个机器人刚复读过）`);
       } else {
         plus = hasImage ? null : this.plusOneReply(key, msg, recent);
@@ -737,12 +738,14 @@ export class NewBotEngine {
 
     logger.info(`[engine] 接话 (${replyReason}${writerMode ? ' · 文豪' : ''}) ← ${msg.username}: "${msg.content.slice(0, 60)}"`);
 
-    // 跨 engine 去重：同一个群的正常 LLM 回复，30 秒内只让一个机器人触发
+    // 跨 engine 去重：同一个群的**同一条消息**，30 秒内只让一个机器人触发
     // 窗口必须大于 shouldReplyLLM 的耗时（实测 3~14 秒）——否则后处理完的那个
     // 进程会看到锁已过期，照样抢到，导致群里同一句话被两个机器人各回一遍
+    // ⚠️ 锁 key 必须带上消息内容：只按群加锁会把自己 30 秒内的后续回复全部挡掉
+    //   （表现为「没过多久就提示另一个机器人刚回复过」，其实另一个机器人根本没运行）
     // 如果消息里明确 @ 了本机器人（atBot=true），保留——两个机器人被同时 @ 时各自回复
     const isAtBot = msg.atBot || replyReason === 'atBot';
-    if (!isAtBot && !tryAcquire(key, 'reply', 30_000)) {
+    if (!isAtBot && !tryAcquire(key, `reply:${contentKey(msg.content)}`, 30_000)) {
       logger.info(`[engine] 正常回复去重跳过（群内另一个机器人刚回复过同一条消息）`);
       return;
     }

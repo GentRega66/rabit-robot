@@ -36,8 +36,21 @@ export class QQAdapter {
    * （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE），id 相同。
    * 只在 id 维度做 10 秒窗口内一次性处理，避免 engine 收到两条相同消息。
    */
-  private seenMsg = new Map<string, { t: number; atBot: boolean }>();
+  private seenMsg = new Map<string, { t: number; atBot: boolean; botIds?: string[] }>();
   private static readonly INBOUND_DEDUP_MS = 10_000;
+  /**
+   * 每个群学到的「自己的 member_openid」。
+   *
+   * 为什么需要：QQ 全量消息事件（GROUP_MESSAGE_CREATE）的 mentions 里放的是
+   * member_openid（32 位十六进制串），跟配置里的 appId（纯数字）完全不是一个东西，
+   * 直接比对永远不相等 —— 这正是之前「明明 @ 的是自己却判定成别的机器人」的根因。
+   *
+   * 学习方式：@事件 与全量事件会带同一条消息（发送者+正文相同）。
+   * 全量事件的 mentions 里若只有唯一一个 bot，而随后收到了该消息的 @事件
+   * （官方语义：@事件只投递给被 @ 的机器人，且 mentions 不含自身），
+   * 那么那个唯一的 bot id 就是自己。
+   */
+  private selfOpenIds = new Map<string, Set<string>>();
 
   constructor(
     private config: BotConfig,
@@ -71,14 +84,14 @@ export class QQAdapter {
     });
 
     // 频道内 @机器人
-    this.client.on(EV.AT_MESSAGE_CREATE, (d) => this.translate(d, 'channel', true));
+    this.client.on(EV.AT_MESSAGE_CREATE, (d) => this.translate(d, 'channel', true, EV.AT_MESSAGE_CREATE));
     // QQ 群 @机器人
-    this.client.on(EV.GROUP_AT_MESSAGE_CREATE, (d) => this.translate(d, 'group', true));
+    this.client.on(EV.GROUP_AT_MESSAGE_CREATE, (d) => this.translate(d, 'group', true, EV.GROUP_AT_MESSAGE_CREATE));
     // QQ 群全量消息（需要开放平台开"接收所有消息"开关，intents 已包含）
-    this.client.on(EV.GROUP_MESSAGE_CREATE, (d) => this.translate(d, 'group', false));
+    this.client.on(EV.GROUP_MESSAGE_CREATE, (d) => this.translate(d, 'group', false, EV.GROUP_MESSAGE_CREATE));
     // 私聊：QQ 官方 v2 的事件名是 C2C_MESSAGE_CREATE（旧名 DIRECT_MESSAGE_CREATE 一并兼容）
-    this.client.on(EV.C2C_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true));
-    this.client.on(EV.DIRECT_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true));
+    this.client.on(EV.C2C_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true, EV.C2C_MESSAGE_CREATE));
+    this.client.on(EV.DIRECT_MESSAGE_CREATE, (d) => this.translate(d, 'dm', true, EV.DIRECT_MESSAGE_CREATE));
 
     // Intents：按官方 v2 文档的位掩码
     // 频道 @ = 1 << 30 (PUBLIC_GUILD_MESSAGES)
@@ -318,7 +331,7 @@ export class QQAdapter {
 
   // ---------- 内部 ----------
 
-  private translate(raw: any, kind: 'channel' | 'group' | 'dm', atBot: boolean) {
+  private translate(raw: any, kind: 'channel' | 'group' | 'dm', atBot: boolean, evtName: string) {
     try {
       // GROUP_MESSAGE_CREATE 是群里所有消息，排除机器人自己发的
       if (raw.author?.bot) return;
@@ -331,12 +344,16 @@ export class QQAdapter {
       const content = this.cleanContent(raw.content ?? '', raw);
       const msgId = String(raw?.id ?? raw?.message_id ?? '');
 
-      // ★ 核心：对比 mentions[] 里的 bot id 和自己的 appId
-      // QQ 网关把 GROUP_AT_MESSAGE_CREATE 推给**所有**监听该群的 bot（爱弥斯 + 氖喵都收），
-      // 所以必须自己判断"这条 @ 到底是不是给我的"。
+      // ★ 核心：判断这条 @ 到底是不是给自己的
+      // 官方语义（bot.q.qq.com）：
+      //   GROUP_AT_MESSAGE_CREATE —— 只在「本机器人被 @」时投递，mentions 不含自身
+      //   GROUP_MESSAGE_CREATE    —— 全量消息，mentions 含所有被 @ 成员，
+      //                              每条带 is_you（是否是 @ 的当前 bot）
+      // 所以优先看 is_you，其次看事件类型，最后用学到的自身 openid 兜底。
       const selfAppId = this.config.qq.appId ?? '';
-      const { atBot: finalAtBot, mentionedBotIds, mentionsOtherBot } = this.resolveMentionTarget(raw, atBot, selfAppId);
-      // ... rest of translate uses finalAtBot instead of atBot
+      const groupKey = String(raw.group_openid ?? raw.guild_id ?? raw.channel_id ?? '');
+      const { atBot: finalAtBot, mentionedBotIds, mentionsOtherBot } =
+        this.resolveMentionTarget(raw, atBot, evtName, groupKey);
 
       // inbound 消息去重：QQ 协议可能对同一条消息投递多个事件
       // （GROUP_AT_MESSAGE_CREATE + GROUP_MESSAGE_CREATE，或网关重连后的重复投递）。
@@ -344,8 +361,11 @@ export class QQAdapter {
       // ⚠️ 不能用 raw.id 当去重键——QQ 群消息的 raw.id 会在不同消息之间复用
       // （实测两条完全不同的消息拿到了同一个 id），用它去重会误杀正常消息。
       // 这里改用「发送者 + 正文」做键：同一条消息无论投递几次，这两项都一致。
-      const evtName = raw?.t ?? '(unknown)';
-      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} from=${userId.slice(-6)} atBot=${finalAtBot} mentionsOther=${mentionsOtherBot} self=${selfAppId.slice(-6)} evt=${evtName}`);
+      // 调试用：把 mentions 的关键字段打出来，便于定位「@ 到底判给了谁」
+      const mentionBrief = (Array.isArray(raw?.mentions) ? raw.mentions : [])
+        .map((m: any) => `${String(m?.member_openid ?? m?.id ?? '').slice(0, 6)}${m?.bot ? ':bot' : ''}${m?.is_you ? ':me' : ''}`)
+        .join(',');
+      logger.debug(`[QQ→engine] translate id=${msgId.slice(0, 12)} from=${userId.slice(-6)} atBot=${finalAtBot} mentionsOther=${mentionsOtherBot} self=${selfAppId.slice(-6)} evt=${evtName} mentions=[${mentionBrief}]`);
       const dedupKey = userId && content ? `${userId}:${contentKey(content)}` : msgId;
       if (dedupKey) {
         const prev = this.seenMsg.get(dedupKey);
@@ -363,13 +383,18 @@ export class QQAdapter {
           // 剩下的是 prevAtBot=false && finalAtBot=true → 升级处理（fall through）
           logger.info(`[QQ] 🔄 同一条消息升级为 @事件 重处理`);
         }
+        // 学习自身 openid：优先用官方 is_you 字段；
+        // 老网关没有该字段时，退回到「@事件 + 唯一 bot mention」推断
+        this.learnSelfFromMentions(groupKey, raw);
+        if (atBot && prev?.botIds) this.learnSelfOpenId(groupKey, prev.botIds);
         // 清理过期旧记录
         const now = Date.now();
         for (const [k, v] of this.seenMsg) {
           if (now - v.t > QQAdapter.INBOUND_DEDUP_MS) this.seenMsg.delete(k);
         }
-        // 同时存 timestamp（过期清理用）和 atBot 标志（升级判断用）
-        this.seenMsg.set(dedupKey, { t: now, atBot: finalAtBot });
+        // 同时存 timestamp（过期清理用）、atBot 标志（升级判断用）、botIds（自身 openid 学习用）
+        const botIds = this.extractBotMentionIds(raw);
+        this.seenMsg.set(dedupKey, { t: now, atBot: finalAtBot, botIds });
       }
 
       const isDm = kind === 'dm';
@@ -402,57 +427,114 @@ export class QQAdapter {
   }
 
   // ========================================================
-  // 自我认知：对比 mentions[] 判断"这条 @ 是不是给我的"
+  // 自我认知：判断"这条 @ 是不是给我的"
   //
-  // QQ 网关把 GROUP_AT_MESSAGE_CREATE 推给**所有**监听该群的 bot
-  // （爱弥斯 AppID=1903682141 + 氖喵 AppID=1906595601 都能收到），
-  // 所以必须自己从 mentions[] 里的 bot=true 条目找 id，跟自己的 appId 对比。
+  // 官方语义（bot.q.qq.com）：
+  //   1) GROUP_AT_MESSAGE_CREATE 只在「本机器人被 @」时投递，
+  //      且 mentions 明确标注「不含 @机器人自身」——事件本身就是 @ 我的证明。
+  //   2) GROUP_MESSAGE_CREATE（全量消息）的 mentions 才会列出所有被 @ 成员，
+  //      但里面是 member_openid（32 位十六进制），跟 appId（纯数字）根本不是一个东西。
+  //
+  // 历史 bug：拿 mentions[].id 跟 appId 直接比对，永远不相等，
+  // 于是「@ 自己」被误判成「@ 别的机器人」，机器人直接跳过不回复。
   // ========================================================
 
+  /** 从事件 mentions 里取出所有 bot 的 member_openid */
+  private extractBotMentionIds(raw: any): string[] {
+    const mentions = Array.isArray(raw?.mentions) ? raw.mentions : [];
+    return mentions
+      .filter((m: any) => m?.bot === true)
+      .map((m: any) => String(m?.member_openid ?? m?.id ?? ''))
+      .filter((id: string) => id.length > 0);
+  }
+
   /**
-   * 解析一条群 @ 事件到底在 @ 谁。
+   * 学习「自己的 member_openid」。
    *
-   * @param raw        QQ 原始事件对象
-   * @param gatewayAt  QQ 网关说的"这条消息有 @"（GROUP_AT_MESSAGE_CREATE → true）
-   * @param selfAppId  本机器人的 QQ AppID
+   * 官方 mentions[] 里带 is_you 字段（是否是 @ 的当前 bot），
+   * 命中时把它的 member_openid 记下来，后续事件即使没有 is_you 也能判断。
+   */
+  private learnSelfFromMentions(groupKey: string, raw: any): void {
+    if (!groupKey) return;
+    const mentions = Array.isArray(raw?.mentions) ? raw.mentions : [];
+    for (const m of mentions) {
+      if (m?.is_you !== true) continue;
+      const id = String(m?.member_openid ?? m?.id ?? '');
+      if (id) this.learnSelfOpenId(groupKey, [id]);
+    }
+  }
+
+  /**
+   * 学习「自己的 member_openid」。
+   *
+   * 逻辑：@事件 说明"这条消息 @ 的是我"；同一条消息的全量事件里，
+   * 如果只有唯一一个 bot mention，那这个 mention 只能是我自己。
+   * 拿到之后，后续全量事件就能直接判断 atBot，不再依赖 @事件 是否投递。
+   */
+  private learnSelfOpenId(groupKey: string, prevBotIds: string[]): void {
+    if (!groupKey || prevBotIds.length !== 1) return;
+    const set = this.selfOpenIds.get(groupKey) ?? new Set<string>();
+    if (set.has(prevBotIds[0])) return;
+    set.add(prevBotIds[0]);
+    this.selfOpenIds.set(groupKey, set);
+    logger.info(`[QQ] 已识别自身 openid（群 ${groupKey.slice(-8)}）: ${prevBotIds[0].slice(0, 8)}…`);
+  }
+
+  /**
+   * 解析一条消息到底在 @ 谁。
+   *
+   * @param raw        QQ 原始事件数据（d 对象）
+   * @param gatewayAt  事件类型自带的 @ 语义（@事件 → true，全量消息 → false）
+   * @param evtName    事件名
+   * @param groupKey   会话 key，用于查该群学到的自身 openid
    */
   private resolveMentionTarget(
     raw: any,
     gatewayAt: boolean,
-    selfAppId: string,
+    evtName: string,
+    groupKey: string,
   ): { atBot: boolean; mentionedBotIds: string[]; mentionsOtherBot: boolean } {
-    // 没配 appId 就退化：信网关的 atBot 值（dev 模式或单 bot 场景）
-    if (!selfAppId) return { atBot: gatewayAt, mentionedBotIds: [], mentionsOtherBot: false };
-
-    // 私聊（C2C_MESSAGE_CREATE / DIRECT_MESSAGE_CREATE）：肯定是在 @ 我
-    const evtName = raw?.t ?? '';
+    // 私聊（C2C_MESSAGE_CREATE / DIRECT_MESSAGE_CREATE）：肯定是在找我
     if (evtName === 'C2C_MESSAGE_CREATE' || evtName === 'DIRECT_MESSAGE_CREATE') {
-      return { atBot: true, mentionedBotIds: [selfAppId], mentionsOtherBot: false };
+      return { atBot: true, mentionedBotIds: [], mentionsOtherBot: false };
     }
 
-    // mentions[] 缺失（旧版网关 / 边界条件）：退化
-    const mentions = Array.isArray(raw.mentions) ? raw.mentions : [];
-    if (mentions.length === 0) {
-      return { atBot: gatewayAt, mentionedBotIds: [], mentionsOtherBot: false };
+    const mentions = Array.isArray(raw?.mentions) ? raw.mentions : [];
+    const botIds = this.extractBotMentionIds(raw);
+
+    // ★ 官方字段 is_you：「是否是 @ 的当前 bot」，这是唯一权威判断依据
+    const selfMentioned = mentions.some((m: any) => m?.is_you === true);
+    // 有没有 @ 别的机器人（bot=true 且不是自己）
+    const otherBotMentioned = mentions.some((m: any) => m?.bot === true && m?.is_you !== true);
+
+    if (selfMentioned) {
+      return { atBot: true, mentionedBotIds: botIds, mentionsOtherBot: false };
     }
 
-    // 从 mentions 里挑 bot=true 的那些
-    const botIds = mentions
-      .filter((m: any) => m?.bot === true)
-      .map((m: any) => String(m?.id ?? m?.member_openid ?? ''))
-      .filter((id: string) => id.length > 0);
+    // @事件（群@机器人 / 频道@机器人）：官方保证这条就是发给我的
+    if (gatewayAt) {
+      return { atBot: true, mentionedBotIds: botIds, mentionsOtherBot: false };
+    }
 
-    const selfMentioned = botIds.some((id: string) => id === selfAppId);
-    const otherBotMentioned = botIds.some((id: string) => id !== selfAppId);
+    // 全量消息：优先用学到的自身 openid 兜底（老网关没有 is_you 字段时）
+    const selfIds = this.selfOpenIds.get(groupKey);
+    if (selfIds?.size) {
+      const selfById = botIds.some((id) => selfIds.has(id));
+      const otherById = botIds.some((id) => !selfIds.has(id));
+      return {
+        atBot: selfById,
+        mentionedBotIds: botIds,
+        mentionsOtherBot: otherById && !selfById,
+      };
+    }
 
-    // 自己在 mentions 里 → atBot=true（不管有没有同时 @ 别的 bot）
-    // 自己不在但 mentions 里有别的 bot → atBot=false, mentionsOtherBot=true
-    // mentions 里全是真人（botIds 空）→ 信网关值（可能是 @全体成员 / @在线成员）
-    return {
-      atBot: selfMentioned || (botIds.length === 0 && gatewayAt),
-      mentionedBotIds: botIds,
-      mentionsOtherBot: otherBotMentioned && !selfMentioned,
-    };
+    // 有 is_you 字段但没有命中自己、确实 @ 了别的 bot → 明确不是给我的
+    if (mentions.length && otherBotMentioned) {
+      return { atBot: false, mentionedBotIds: botIds, mentionsOtherBot: true };
+    }
+
+    // 完全无法判断：不臆断成「@的是别的机器人」，交给后续 LLM 判断
+    return { atBot: false, mentionedBotIds: botIds, mentionsOtherBot: false };
   }
 
   /** 从事件里挑出图片附件（QQ 群的 attachments[].content_type = image/*） */
