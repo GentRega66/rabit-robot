@@ -19,8 +19,18 @@ import { logger } from '../logger.js';
 /**
  * 粗筛关键词（极宽松，只做"可能涉及生图"的信号）。
  * 命中了才打 LLM 做精判；没命中直接 return null，零开销。
+ *
+ * ⚠️ 千万不要加 g 标志：带 g 的正则 .test() 会保留 lastIndex，
+ * 连续调用时上一次的匹配位置会影响下一次判断，导致「同样的话这次触发、下次不触发」。
  */
-const LOOSE_HINT_RE = /画|图|生图|生成|draw|image|picture|picture/g;
+const LOOSE_HINT_RE = /画|图|生图|生成|draw|image|picture/;
+
+/**
+ * 消息长度上限：超过这个长度就不再尝试生图。
+ * 用户的画面描述往往很长（服装、发型、瞳色、光照…），
+ * 之前卡 500 字会让详细的画图请求被静默丢弃，机器人只能回「我画不了图」。
+ */
+const MAX_HINT_CHARS = 2000;
 
 /** LLM 精判的 system prompt —— 要求严格 JSON 输出 */
 const INTENT_SYSTEM = `你是一个意图判断器。用户可能是在请求生成图片，也可能只是闲聊中提到"画"或"图"这个字。
@@ -88,8 +98,9 @@ const plugin: NewBotPlugin = {
     const imgCfg = ctx.config.media?.image;
     if (!imgCfg?.enabled) return null;
 
-    const stripped = stripLeadingMentions(msg.content);
-    if (!stripped || stripped.length > 500) return null; // 太长的消息跳过（省 token）
+    // 去掉开头的 @ 后：空消息/超长消息直接跳过（超长只做截断，不整条丢弃）
+    const stripped = stripLeadingMentions(msg.content).slice(0, MAX_HINT_CHARS);
+    if (!stripped) return null;
 
     // ① 粗筛：没有任何图像相关关键词就直接 pass
     if (!LOOSE_HINT_RE.test(stripped)) return null;
