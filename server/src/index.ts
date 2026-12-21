@@ -1355,7 +1355,11 @@ app.post('/api/media-library/retag', async (req, res) => {
       res.status(400).json({ ok: false, error: 'engine 未就绪' });
       return;
     }
-    const force = !!(req.body ?? {}).force;
+    const { force = false, providerId, modelId } = (req.body ?? {}) as {
+      force?: boolean;
+      providerId?: string;
+      modelId?: string;
+    };
     const libs: Array<{ name: string; lib: MediaLibrary }> = [];
     if (engine.mediaLibrary) libs.push({ name: 'main', lib: engine.mediaLibrary });
     const botsDir = path.join(process.cwd(), 'server', 'bots');
@@ -1373,7 +1377,7 @@ app.post('/api/media-library/retag', async (req, res) => {
       const targets = lib.list().filter((x) => x.kind === 'sticker' && (force || !x.tags?.length));
       if (!targets.length) continue;
       total += targets.length;
-      const results = await classifyStickers(engine.config, targets);
+      const results = await classifyStickers(engine.config, targets, { providerId, modelId });
       let libUpdated = 0;
       let libFailed = 0;
       for (const it of targets) {

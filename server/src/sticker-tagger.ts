@@ -13,16 +13,27 @@ export interface StickerClassifyResult {
   desc: string;
 }
 
+/** 可选：覆盖打标用的 provider/model（activeLLM 不可用时用备用模型） */
+export interface StickerModelOverride {
+  providerId?: string;
+  modelId?: string;
+}
+
 const BATCH_SIZE = 10;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** 用当前激活的 LLM 批量给表情包打标签 + 写简短描述（每批 10 条） */
-export async function classifyStickers(cfg: BotConfig, items: MediaItem[]): Promise<Map<string, StickerClassifyResult>> {
+/** 用当前激活的 LLM（或 override 指定的 provider/model）批量给表情包打标签 + 写简短描述（每批 10 条） */
+export async function classifyStickers(
+  cfg: BotConfig,
+  items: MediaItem[],
+  override?: StickerModelOverride,
+): Promise<Map<string, StickerClassifyResult>> {
   const out = new Map<string, StickerClassifyResult>();
   if (!items.length) return out;
 
-  const provider = getActiveProvider(cfg);
-  const modelId = cfg.activeLLM?.modelId || provider?.models?.[0]?.id || '';
+  const provider =
+    (override?.providerId ? cfg.providers.find((p) => p.id === override.providerId) : undefined) ?? getActiveProvider(cfg);
+  const modelId = override?.modelId || cfg.activeLLM?.modelId || provider?.models?.[0]?.id || '';
   if (!provider?.apiKey || !modelId) {
     logger.warn('[sticker-tagger] 没有可用的 LLM provider/model，跳过批量打标');
     return out;
