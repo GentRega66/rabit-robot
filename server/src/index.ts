@@ -1352,6 +1352,32 @@ app.post('/api/media-library/dedup', async (_req, res) => {
   res.json({ ok: true, ...total, perBot: results });
 });
 
+// 清理未标注素材（tags 为空）：没有标签无法按标签选图，直接删除条目 + 本地文件
+// 同时扫描 bots/*/data/media-library.json
+app.post('/api/media-library/purge-untagged', async (_req, res) => {
+  try {
+    const results: Array<{ bot: string; removed: number; remaining: number }> = [];
+    if (engine?.mediaLibrary) {
+      const removed = engine.mediaLibrary.purgeUntagged();
+      results.push({ bot: 'main', removed, remaining: engine.mediaLibrary.list().length });
+    }
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        const sub = new MediaLibrary(subJson);
+        const removed = sub.purgeUntagged();
+        results.push({ bot: botId, removed, remaining: sub.list().length });
+      }
+    }
+    const removed = results.reduce((a, r) => a + r.removed, 0);
+    res.json({ ok: true, removed, perBot: results });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // 批量重新打标：用当前激活的 LLM 给表情包补固定词表标签 + 简短描述
 // 默认只处理没有 tags 的；force=true 全部重打。同时扫描 bots/*/data/media-library.json
 app.post('/api/media-library/retag', async (req, res) => {

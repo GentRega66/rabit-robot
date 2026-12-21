@@ -455,6 +455,23 @@ export class MediaLibrary {
     return { itemsRemoved, filesRemoved, missingRemoved, orphanRemoved, repaired, orphanFilesRemoved };
   }
 
+  /** 删除所有未标注（tags 为空）的素材条目及其本地文件，返回删除数量。
+   *  未标注的素材无法被「按标签选图」命中，也没有保留价值（管理页「清理未标注」按钮调用）。 */
+  purgeUntagged(): number {
+    return this.withLock(() => {
+      this.load();
+      const targets = this.items.filter((x) => !x.tags || x.tags.length === 0);
+      if (!targets.length) return 0;
+      const ids = new Set(targets.map((x) => x.id));
+      for (const t of targets) this.deletedIds.add(t.id);
+      this.items = this.items.filter((x) => !ids.has(x.id));
+      for (const t of targets) this.unlinkIfUnused(t);
+      this.persist();
+      logger.info(`[media] purgeUntagged: 删除 ${targets.length} 条未标注素材`);
+      return targets.length;
+    });
+  }
+
   /** 按对话内容找相似素材候选（全库都是本地，无 URL 过期之忧） */
   suggest(query: string, _cfg: MediaConfig, limit = 4): MediaItem[] {
     return this.items

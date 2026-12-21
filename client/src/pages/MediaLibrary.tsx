@@ -10,7 +10,7 @@ import {
 } from '@ant-design/icons';
 import {
   fetchMediaLibrary, updateMediaItem, deleteMediaItem, createMediaItem, dedupMediaLibrary,
-  retagMediaLibrary, reclassifyMediaLibrary,
+  retagMediaLibrary, reclassifyMediaLibrary, purgeUntaggedMedia,
   type MediaItem, type StickerTagGroup,
 } from '../api';
 import PageHeader from '../components/PageHeader';
@@ -173,6 +173,33 @@ export default function MediaLibrary() {
     });
   };
 
+  const handlePurgeUntagged = () => {
+    if (untaggedCount === 0) {
+      message.info('没有未标注的素材');
+      return;
+    }
+    modal.confirm({
+      title: '清理未标注',
+      content: `将删除 ${untaggedCount} 张未标注素材（没有标签，无法按标签选图）及其本地文件，不可恢复。确定？`,
+      okText: '删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          const { ok, removed } = await purgeUntaggedMedia();
+          if (ok) {
+            message.success(`已删除 ${removed} 张未标注素材`);
+            await reload();
+          } else {
+            message.error('清理失败');
+          }
+        } catch (e) {
+          message.error(e instanceof Error ? e.message : '清理失败');
+        }
+      },
+    });
+  };
+
   const handleDedup = () => {
     modal.confirm({
       title: '一键去重',
@@ -244,9 +271,15 @@ export default function MediaLibrary() {
           </Button>
           <Button
             icon={<ReloadOutlined />}
-            title="像素级去重 + 清文件丢失 + 清脏数据"
+            title="像素级去重 + 修复丢失 + 清脏数据 + 清孤儿文件"
             onClick={handleDedup}
           >一键去重</Button>
+          <Button
+            danger
+            icon={<DeleteOutlined />}
+            title="删除所有未标注（无标签）的素材及其本地文件"
+            onClick={handlePurgeUntagged}
+          >清理未标注</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setShowAdd(true)}>
             手动新增
           </Button>

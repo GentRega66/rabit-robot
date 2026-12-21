@@ -692,6 +692,13 @@ export function deleteMediaItem(id: string) {
   });
 }
 
+export function purgeUntaggedMedia() {
+  return api<{ ok: boolean; removed: number; perBot?: Array<{ bot: string; removed: number; remaining: number }> }>(
+    '/api/media-library/purge-untagged',
+    { method: 'POST' },
+  );
+}
+
 export function dedupMediaLibrary() {
   return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired?: number; orphanFilesRemoved?: number }>('/api/media-library/dedup', {
     method: 'POST',
