@@ -43,6 +43,12 @@ import {
   type SyncKey,
 } from './bots.js';
 
+// 兜底：Express 4 的 async 路由未捕获的 rejection 会按 Node 默认行为直接结束进程
+// （记忆管理页曾因一行损坏的 payload 打挂整个 bot 进程）。这里只记录错误、保持进程存活。
+process.on('unhandledRejection', (err: any) => {
+  logger.error('[process] unhandledRejection（已拦截，进程继续）', err?.stack ?? err?.message ?? String(err));
+});
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -881,7 +887,11 @@ app.delete('/api/inner/memories/:id', (req, res) => {
 
 // ---------- 记忆管理 ----------
 app.get('/api/mem0/ping', async (_req, res) => {
-  res.json(await engine.mem0.ping());
+  try {
+    res.json(await engine.mem0.ping());
+  } catch (err: any) {
+    res.status(500).json({ ok: false, message: err?.message ?? 'ping 失败' });
+  }
 });
 
 app.post('/api/mem0/search', async (req, res) => {
@@ -899,23 +909,33 @@ app.post('/api/mem0/search', async (req, res) => {
 });
 
 app.get('/api/mem0', async (req, res) => {
-  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
-  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
-  const scope = userId || agentId ? { userId, agentId } : undefined;
+  try {
+    const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+    const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+    const scope = userId || agentId ? { userId, agentId } : undefined;
 
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
-  const sort = (req.query.sort === 'asc' ? 'asc' : 'desc') as 'desc' | 'asc';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
+    const sort = (req.query.sort === 'asc' ? 'asc' : 'desc') as 'desc' | 'asc';
 
-  const r = await engine.mem0.pageAll(page, pageSize, scope, sort);
-  res.json(r);
+    const r = await engine.mem0.pageAll(page, pageSize, scope, sort);
+    res.json(r);
+  } catch (err: any) {
+    logger.warn('[api] /api/mem0 查询失败', err?.message ?? err);
+    res.status(500).json({ ok: false, error: err?.message ?? '查询失败', items: [], total: 0, page: 1, pageSize: 20 });
+  }
 });
 
 app.delete('/api/mem0', async (req, res) => {
-  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
-  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
-  const ok = await engine.mem0.clearScope({ userId, agentId });
-  res.json({ ok });
+  try {
+    const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+    const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+    const ok = await engine.mem0.clearScope({ userId, agentId });
+    res.json({ ok });
+  } catch (err: any) {
+    logger.warn('[api] /api/mem0 清空失败', err?.message ?? err);
+    res.status(500).json({ ok: false, error: err?.message ?? '清空失败' });
+  }
 });
 
 // ╔══════════════════════════════════════════════════════╗
