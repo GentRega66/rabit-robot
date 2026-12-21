@@ -1328,7 +1328,7 @@ app.delete('/api/media-library/:id', (req, res) => {
 // 一键去重：补 hash + library item 去重 + media 文件去重 + 清丢失/脏数据
 // 同时扫描 bots/*/data/media-library.json（子机器人的数据）
 app.post('/api/media-library/dedup', async (_req, res) => {
-  const results: Array<{ bot: string; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number; remaining: number }> = [];
+  const results: Array<{ bot: string; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number; orphanFilesRemoved: number; remaining: number }> = [];
   const main = await engine.mediaLibrary.dedup();
   results.push({ bot: 'main', ...main, remaining: engine.mediaLibrary.list().length });
   const botsDir = path.join(process.cwd(), 'server', 'bots');
@@ -1347,7 +1347,8 @@ app.post('/api/media-library/dedup', async (_req, res) => {
     missingRemoved: a.missingRemoved + r.missingRemoved,
     orphanRemoved: a.orphanRemoved + r.orphanRemoved,
     repaired: a.repaired + r.repaired,
-  }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0, repaired: 0 });
+    orphanFilesRemoved: a.orphanFilesRemoved + r.orphanFilesRemoved,
+  }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0, repaired: 0, orphanFilesRemoved: 0 });
   res.json({ ok: true, ...total, perBot: results });
 });
 

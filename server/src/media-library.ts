@@ -291,10 +291,11 @@ export class MediaLibrary {
    *  Phase 1 补 hash（从本地备份算）
    *  Phase 2 library.json item 去重（同 hash / 汉明 ≤ 10）
    *  Phase 3 media 目录文件去重（反推 localFile 关联）
-   *  Phase 4 清 localFile 指向不存在文件的条目（丢失）
+   *  Phase 4 修复/清理 localFile 指向不存在文件的条目（先按 imageHash 找回实际文件）
    *  Phase 5 清没有 localFile 的条目（脏数据）
+   *  Phase 6 清孤儿文件（media 目录里没有任何条目引用的文件，10 分钟内新写入的不动）
    *  返回各阶段统计。 */
-  async dedup(): Promise<{ itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number }> {
+  async dedup(): Promise<{ itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number; orphanFilesRemoved: number }> {
     this.load();
     // ========== Phase 1: 补 hash（只从本地备份算，不再碰 URL） ==========
     const missing = this.items.filter((x) => !x.imageHash);
@@ -422,11 +423,36 @@ export class MediaLibrary {
       }
     }
 
-    if (itemsRemoved > 0 || filesRemoved > 0 || missingRemoved > 0 || orphanRemoved > 0 || repaired > 0) {
-      this.persist();
-      logger.info(`[media] dedup done: dupItems=${itemsRemoved}, dupFiles=${filesRemoved}, missing=${missingRemoved}, orphan=${orphanRemoved}, repaired=${repaired}, keep=${this.items.length}`);
+    // ========== Phase 6: 清孤儿文件（media 目录里没有任何条目引用的文件） ==========
+    // 10 分钟内刚写入的文件不动：避免误删「saveLocal 已写完、add 还没 push 进索引」的入库中文件
+    let orphanFilesRemoved = 0;
+    {
+      const dir = this.mediaDir();
+      if (fs.existsSync(dir)) {
+        const used = new Set(this.items.map((x) => x.localFile));
+        const now = Date.now();
+        this.withLock(() => {
+          for (const f of fs.readdirSync(dir)) {
+            if (used.has(f)) continue;
+            try {
+              const st = fs.statSync(path.join(dir, f));
+              if (now - st.mtimeMs < 10 * 60_000) continue;
+              fs.unlinkSync(path.join(dir, f));
+              orphanFilesRemoved++;
+            } catch { /* 跳过 */ }
+          }
+        });
+        if (orphanFilesRemoved > 0) {
+          logger.info(`[media] dedup Phase6: 清理 ${orphanFilesRemoved} 个孤儿文件`);
+        }
+      }
     }
-    return { itemsRemoved, filesRemoved, missingRemoved, orphanRemoved, repaired };
+
+    if (itemsRemoved > 0 || filesRemoved > 0 || missingRemoved > 0 || orphanRemoved > 0 || repaired > 0 || orphanFilesRemoved > 0) {
+      this.persist();
+      logger.info(`[media] dedup done: dupItems=${itemsRemoved}, dupFiles=${filesRemoved}, missing=${missingRemoved}, orphan=${orphanRemoved}, repaired=${repaired}, orphanFiles=${orphanFilesRemoved}, keep=${this.items.length}`);
+    }
+    return { itemsRemoved, filesRemoved, missingRemoved, orphanRemoved, repaired, orphanFilesRemoved };
   }
 
   /** 按对话内容找相似素材候选（全库都是本地，无 URL 过期之忧） */
