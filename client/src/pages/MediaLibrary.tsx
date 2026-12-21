@@ -6,11 +6,11 @@ import {
 } from 'antd';
 import {
   DeleteOutlined, EditOutlined, PictureOutlined, PlusOutlined, ReloadOutlined, RobotOutlined,
-  SearchOutlined, UploadOutlined,
+  SearchOutlined, SyncOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import {
   fetchMediaLibrary, updateMediaItem, deleteMediaItem, createMediaItem, dedupMediaLibrary,
-  retagMediaLibrary,
+  retagMediaLibrary, reclassifyMediaLibrary,
   type MediaItem, type StickerTagGroup,
 } from '../api';
 import PageHeader from '../components/PageHeader';
@@ -23,7 +23,7 @@ const SOURCE_LABEL: Record<string, string> = {
   'image-gen': '生图自动',
 };
 
-type Category = 'all' | 'daily' | 'emotion' | 'untagged';
+type Category = 'all' | 'daily' | 'emotion' | 'untagged' | 'image';
 type TagCategory = 'daily' | 'emotion';
 
 /** 标签按所属分类着色：日常=蓝，情绪=品红，未知=灰 */
@@ -53,6 +53,7 @@ export default function MediaLibrary() {
   const [tagGroups, setTagGroups] = useState<StickerTagGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [retagging, setRetagging] = useState(false);
+  const [reclassifying, setReclassifying] = useState(false);
   const [category, setCategory] = useState<Category>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [keyword, setKeyword] = useState('');
@@ -92,6 +93,7 @@ export default function MediaLibrary() {
     { label: dailyLabel, value: 'daily' },
     { label: emotionLabel, value: 'emotion' },
     { label: '未标注', value: 'untagged' },
+    { label: '图片', value: 'image' },
   ], [dailyLabel, emotionLabel]);
 
   const tagOptions = useMemo(() => buildTagOptions(tagGroups, true), [tagGroups]);
@@ -104,6 +106,8 @@ export default function MediaLibrary() {
         if (!x.tags.some((t) => tagCategory[t] === category)) return false;
       } else if (category === 'untagged') {
         if (x.tags.length > 0) return false;
+      } else if (category === 'image') {
+        if (x.kind !== 'image') return false;
       }
       if (tagFilter && !x.tags.includes(tagFilter)) return false;
       if (kw) {
@@ -118,6 +122,8 @@ export default function MediaLibrary() {
 
   const taggedCount = useMemo(() => items.filter((x) => x.tags.length > 0).length, [items]);
   const untaggedCount = items.length - taggedCount;
+  const stickerCount = useMemo(() => items.filter((x) => x.kind === 'sticker').length, [items]);
+  const imageCount = useMemo(() => items.filter((x) => x.kind === 'image').length, [items]);
 
   const srcOf = (x: MediaItem): string => `/media/${x.localFile}`;
 
@@ -140,6 +146,31 @@ export default function MediaLibrary() {
     } finally {
       setRetagging(false);
     }
+  };
+
+  const handleReclassify = () => {
+    modal.confirm({
+      title: '重新识别',
+      content: '会逐张重新调用视觉模型识别现有表情包，把普通图片改判为图片（可能需要几分钟）。确定？',
+      okText: '开始',
+      cancelText: '取消',
+      onOk: async () => {
+        setReclassifying(true);
+        try {
+          const { ok, total, changed, updated, failed } = await reclassifyMediaLibrary();
+          if (!ok) {
+            message.error('重新识别失败');
+            return;
+          }
+          message.success(`识别完成：共 ${total} 张，改判为图片 ${changed} 张，仍为表情包 ${updated} 张${failed ? `，失败 ${failed}` : ''}`);
+          await reload();
+        } catch (e) {
+          message.error(e instanceof Error ? e.message : '重新识别失败');
+        } finally {
+          setReclassifying(false);
+        }
+      },
+    });
   };
 
   const handleDedup = () => {
@@ -191,7 +222,7 @@ export default function MediaLibrary() {
             description="按标签分类，发送时按标签选图"
           />
           <Text type="secondary" style={{ fontSize: 12 }}>
-            共 {items.length} 张 · 已标注 {taggedCount} · 未标注 {untaggedCount}
+            共 {items.length} 张 · 表情包 {stickerCount} · 图片 {imageCount} · 已标注 {taggedCount} · 未标注 {untaggedCount}
           </Text>
         </div>
         <Space wrap>
@@ -202,6 +233,14 @@ export default function MediaLibrary() {
             onClick={() => void handleRetag()}
           >
             智能标注
+          </Button>
+          <Button
+            icon={<SyncOutlined />}
+            loading={reclassifying}
+            title="重新识图，把误判为表情包的普通图片改判为图片"
+            onClick={handleReclassify}
+          >
+            重新识别
           </Button>
           <Button
             icon={<ReloadOutlined />}
@@ -539,11 +578,12 @@ function EditDialog({ item, tagOptions, onCancel, onSave }: {
   item: MediaItem;
   tagOptions: ReturnType<typeof buildTagOptions>;
   onCancel: () => void;
-  onSave: (patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>) => void;
+  onSave: (patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags' | 'kind'>>) => void;
 }) {
   const [desc, setDesc] = useState(item.description);
   const [note, setNote] = useState(item.note ?? '');
   const [tags, setTags] = useState<string[]>(item.tags);
+  const [kind, setKind] = useState<'sticker' | 'image'>(item.kind);
   return (
     <Modal
       open
@@ -553,6 +593,7 @@ function EditDialog({ item, tagOptions, onCancel, onSave }: {
         description: desc.trim() || item.description,
         note: note.trim() || undefined,
         tags,
+        kind,
       })}
       okText="保存"
       cancelText="取消"
@@ -568,6 +609,13 @@ function EditDialog({ item, tagOptions, onCancel, onSave }: {
             style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
           />
         </div>
+        <Field label="类型">
+          <Segmented
+            value={kind}
+            options={[{ label: '表情包', value: 'sticker' }, { label: '图片', value: 'image' }]}
+            onChange={(v) => setKind(v as 'sticker' | 'image')}
+          />
+        </Field>
         <Field label="简短描述">
           <Input.TextArea
             rows={2}

@@ -172,10 +172,11 @@ export class MediaLibrary {
   }
 
   /** 手动更新素材（管理页用） */
-  update(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>): MediaItem | null {
+  update(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags' | 'kind'>>): MediaItem | null {
     this.load();
     const it = this.items.find((x) => x.id === id);
     if (!it) return null;
+    if (patch.kind === 'sticker' || patch.kind === 'image') it.kind = patch.kind;
     if (patch.description !== undefined) it.description = patch.description.trim().slice(0, 300);
     if (patch.note !== undefined) it.note = patch.note.trim().slice(0, 500);
     if (patch.tags !== undefined) it.tags = patch.tags.slice(0, 8);

@@ -15,6 +15,7 @@ import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
 import { MediaLibrary } from './media-library.js';
+import { describeImageBuffer } from './vision.js';
 import { STICKER_TAG_GROUPS } from './sticker-tags.js';
 import { classifyStickers } from './sticker-tagger.js';
 import { logger } from './logger.js';
@@ -1307,10 +1308,12 @@ app.post('/api/media-library', async (req, res) => {
 });
 
 app.put('/api/media-library/:id', (req, res) => {
+  const kind = req.body.kind === 'sticker' || req.body.kind === 'image' ? req.body.kind : undefined;
   const item = engine.mediaLibrary.update(req.params.id, {
     description: req.body.description,
     note: req.body.note,
     tags: Array.isArray(req.body.tags) ? req.body.tags : undefined,
+    kind,
   });
   if (!item) { res.status(404).json({ ok: false, error: '素材不存在' }); return; }
   res.json({ ok: true, data: item });
@@ -1392,6 +1395,74 @@ app.post('/api/media-library/retag', async (req, res) => {
       logger.info(`[media] retag ${name}: total=${targets.length}, updated=${libUpdated}, failed=${libFailed}`);
     }
     res.json({ ok: true, updated, failed, total });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+// 重新分类：对库里 kind=sticker 的素材重跑识图，按 subtype 修正 kind（非表情包降级为 image）
+// 同时扫描 bots/*/data/media-library.json；可选 providerId/modelId 覆盖视觉模型
+app.post('/api/media-library/reclassify', async (req, res) => {
+  try {
+    if (!engine?.config) {
+      res.status(400).json({ ok: false, error: 'engine 未就绪' });
+      return;
+    }
+    const { providerId, modelId } = (req.body ?? {}) as {
+      providerId?: string;
+      modelId?: string;
+    };
+    const libs: Array<{ name: string; lib: MediaLibrary }> = [];
+    if (engine.mediaLibrary) libs.push({ name: 'main', lib: engine.mediaLibrary });
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        libs.push({ name: botId, lib: new MediaLibrary(subJson) });
+      }
+    }
+    let total = 0;
+    let changed = 0;
+    let updated = 0;
+    let failed = 0;
+    for (const { name, lib } of libs) {
+      const targets = lib.list().filter((x) => x.kind === 'sticker');
+      total += targets.length;
+      let libChanged = 0;
+      let libUpdated = 0;
+      let libFailed = 0;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const it = targets[cursor++];
+          try {
+            const local = lib.localBuffer(it);
+            if (!local) { libFailed++; continue; }
+            const ext = (local.fileName.split('.').pop() ?? '').toLowerCase();
+            const mime = ext === 'gif' ? 'image/gif' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+            const r = await describeImageBuffer(engine.config, local.data, mime, { providerId, modelId });
+            if (!r) { libFailed++; continue; }
+            if (r.kind === 'image') {
+              lib.update(it.id, { kind: 'image', description: r.desc, tags: [] });
+              libChanged++;
+            } else {
+              lib.update(it.id, { description: r.desc, tags: r.tags });
+              libUpdated++;
+            }
+          } catch (e: any) {
+            logger.warn(`[media] reclassify ${name} ${it.id} 失败`, e?.message ?? e);
+            libFailed++;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, Math.max(1, targets.length)) }, () => worker()));
+      changed += libChanged;
+      updated += libUpdated;
+      failed += libFailed;
+      logger.info(`[media] reclassify ${name}: total=${targets.length}, changed=${libChanged}, updated=${libUpdated}, failed=${libFailed}`);
+    }
+    res.json({ ok: true, total, changed, updated, failed });
   } catch (e: any) {
     res.status(500).json({ ok: false, error: e.message });
   }

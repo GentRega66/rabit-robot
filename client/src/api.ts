@@ -671,11 +671,19 @@ export function createMediaItem(body: { url?: string; base64?: string; descripti
   });
 }
 
-export function updateMediaItem(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>) {
+export function updateMediaItem(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags' | 'kind'>>) {
   return api<{ ok: boolean; data: MediaItem }>(`/api/media-library/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+}
+
+/** 重新识别：逐张重调视觉模型识别现有表情包，把普通图片改判为图片 */
+export function reclassifyMediaLibrary(providerId?: string, modelId?: string) {
+  return api<{ ok: boolean; total: number; changed: number; updated: number; failed: number }>(
+    '/api/media-library/reclassify',
+    { method: 'POST', body: JSON.stringify({ providerId, modelId }) },
+  );
 }
 
 export function deleteMediaItem(id: string) {
