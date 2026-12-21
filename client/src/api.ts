@@ -693,7 +693,7 @@ export function deleteMediaItem(id: string) {
 }
 
 export function dedupMediaLibrary() {
-  return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number }>('/api/media-library/dedup', {
+  return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired?: number }>('/api/media-library/dedup', {
     method: 'POST',
   });
 }

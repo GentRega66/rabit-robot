@@ -181,9 +181,9 @@ export default function MediaLibrary() {
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: async () => {
-        const { ok, itemsRemoved, filesRemoved, missingRemoved, orphanRemoved } = await dedupMediaLibrary();
+        const { ok, itemsRemoved, filesRemoved, missingRemoved, orphanRemoved, repaired } = await dedupMediaLibrary();
         if (ok) {
-          message.success(`完成：去重=${itemsRemoved}, 删冗余文件=${filesRemoved}, 清丢失=${missingRemoved}, 清脏数据=${orphanRemoved}`);
+          message.success(`完成：去重=${itemsRemoved}, 删冗余文件=${filesRemoved}, 修复=${repaired ?? 0}, 清丢失=${missingRemoved}, 清脏数据=${orphanRemoved}`);
           void reload();
         } else {
           message.error('去重失败');

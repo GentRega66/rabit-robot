@@ -45,6 +45,8 @@ export class MediaLibrary {
   private filePath: string;
   /** 本次 mutate 期间被显式删掉的 id —— persist 合并时也从磁盘上排掉 */
   private deletedIds: Set<string> = new Set();
+  /** withLock 可重入深度（同进程嵌套调用用） */
+  private lockDepth = 0;
 
   constructor(filePath?: string) {
     this.filePath = path.resolve(filePath ?? DEFAULT_FILE());
@@ -81,26 +83,78 @@ export class MediaLibrary {
     this.deletedIds.clear();
   }
 
-  /** 持久化：reload 磁盘最新 → 合并 → 写回，跨进程安全。
+  /** 跨进程文件锁（可重入）：把「读-改-写 media-library.json」串行化。
+   *  之前控制台 retag/reclassify 实例与子 bot 进程并发写同一文件时会互相覆盖丢条目。 */
+  private withLock<T>(fn: () => T): T {
+    if (this.lockDepth > 0) return fn();
+    const lockPath = `${this.filePath}.lock`;
+    let fd: number | null = null;
+    try { fs.mkdirSync(path.dirname(this.filePath), { recursive: true }); } catch { /* ignore */ }
+    const start = Date.now();
+    while (fd === null) {
+      try {
+        fd = fs.openSync(lockPath, 'wx');
+      } catch (e: any) {
+        if (e?.code !== 'EEXIST') break;
+        // 陈旧锁（持有进程已崩溃）：超过 5 秒的锁文件直接清理重试
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 5000) { fs.unlinkSync(lockPath); continue; }
+        } catch { /* 锁文件刚被释放，立即重试 */ continue; }
+        if (Date.now() - start > 3000) break; // 等太久退化为无锁，避免卡死业务
+        const t0 = Date.now();
+        while (Date.now() - t0 < 8) { /* 同步小睡 8ms */ }
+      }
+    }
+    this.lockDepth++;
+    try {
+      return fn();
+    } finally {
+      this.lockDepth--;
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  /** 删除本地备份文件——仅当没有其他条目还引用同一 localFile 时才删（dedup Phase3 可能让多条共享同一文件） */
+  private unlinkIfUnused(item: MediaItem) {
+    if (!item.localFile) return;
+    const other = this.items.find((x) => x.id !== item.id && x.localFile === item.localFile);
+    if (other) { logger.debug(`[media] ${item.localFile} 仍被 ${other.id} 引用，不删文件`); return; }
+    try {
+      const f = path.join(this.mediaDir(), item.localFile);
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    } catch (e) { logger.debug(`[media] 删本地备份失败（忽略）：${e}`); }
+  }
+
+  /** 持久化：reload 磁盘最新 → 合并 → 写回，跨进程安全（文件锁 + 原子 rename）。
    *  - 内存为准（刚 mutate 过的 add/update/delete）
    *  - 磁盘上有、内存没有、且不在 deletedIds 里的（其他进程新加的）→ 保留 */
   private persist() {
-    try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      let diskItems: MediaItem[] = [];
+    this.withLock(() => {
       try {
-        if (fs.existsSync(this.filePath)) {
-          const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-          diskItems = Array.isArray(raw) ? raw : [];
-        }
-      } catch { /* 文件损坏 */ }
-      const memIds = new Set(this.items.map((x) => x.id));
-      const diskOnly = diskItems.filter((x) => !memIds.has(x.id) && !this.deletedIds.has(x.id));
-      fs.writeFileSync(this.filePath, JSON.stringify([...this.items, ...diskOnly], null, 2), 'utf8');
-      this.deletedIds.clear();
-    } catch (e) {
-      logger.warn('[media] 素材库写入失败', e);
-    }
+        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+        let diskItems: MediaItem[] = [];
+        try {
+          if (fs.existsSync(this.filePath)) {
+            const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+            diskItems = Array.isArray(raw) ? raw : [];
+          }
+        } catch { /* 文件损坏 */ }
+        const memIds = new Set(this.items.map((x) => x.id));
+        const diskOnly = diskItems.filter((x) => !memIds.has(x.id) && !this.deletedIds.has(x.id));
+        const merged = [...this.items, ...diskOnly];
+        // 原子写：先写临时文件再 rename，读进程永远看不到半截 JSON（否则 load parse 失败会清空内存）
+        const tmp = `${this.filePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
+        fs.renameSync(tmp, this.filePath);
+        this.deletedIds.clear();
+      } catch (e) {
+        logger.warn('[media] 素材库写入失败', e);
+      }
+    });
   }
 
   /** 根据 filePath 推导 media 备份目录 */
@@ -160,45 +214,77 @@ export class MediaLibrary {
       source: entry.source ?? 'vision-auto',
     };
     // ★ 入库即存本地备份 —— 永不过期，不依赖公网
-    await this.saveLocal(entry.buf, entry.ext, item);
-    this.items.push(item);
-    // 超容量淘汰最久没用的
-    if (this.items.length > cfg.librarySize) {
-      this.items.sort((a, b) => (b.lastUsedAt ?? b.createdAt) - (a.lastUsedAt ?? a.createdAt));
-      this.items = this.items.slice(0, cfg.librarySize);
-    }
-    this.persist();
-    return item;
+    // 注意：saveLocal 可能复用 media 目录里已有同 hash 文件（孤儿文件等），返回的是**实际文件名**，
+    // 之前忽略了返回值导致 item.localFile 指向不存在的文件（界面显示"丢失"，随后被 dedup 清掉）
+    const savedName = await this.saveLocal(entry.buf, entry.ext, item);
+
+    return this.withLock(() => {
+      this.load(); // 拿到锁后重新读盘：等待期间可能有其他 add/进程更新
+      // 等待期间可能已有同图入库（并发 add 或别的进程）
+      if (hash) {
+        const dup = this.items.find((x) => x.imageHash === hash)
+          ?? this.items.find((x) => x.imageHash && isSimilar(x.imageHash, hash, 10));
+        if (dup) {
+          logger.debug('[media] 跳过入库（等待期间已有同图）');
+          // 若刚才 saveLocal 新写了文件（不是复用），清掉避免留下孤儿文件
+          if (savedName === item.localFile) this.unlinkIfUnused(item);
+          return dup;
+        }
+      }
+      if (savedName !== item.localFile) {
+        // 复用了已有文件：已被某条目占用 → 视为重复直接返回它；否则把 localFile 指向实际文件
+        const owner = this.items.find((x) => x.localFile === savedName);
+        if (owner) {
+          logger.debug(`[media] 跳过入库（复用文件已被条目 ${owner.id} 占用）`);
+          return owner;
+        }
+        item.localFile = savedName;
+      }
+      this.items.push(item);
+      // 超容量淘汰最久没用的：从内存/磁盘/文件都真正移除（登记 deletedIds 防止 persist 合并又加回来，
+      // 否则内存 200 条、磁盘 200+ 条，列表时多时少看起来就像"丢表情包"）
+      if (this.items.length > cfg.librarySize) {
+        this.items.sort((a, b) => (b.lastUsedAt ?? b.createdAt) - (a.lastUsedAt ?? a.createdAt));
+        const evicted = this.items.slice(cfg.librarySize);
+        this.items = this.items.slice(0, cfg.librarySize);
+        for (const ev of evicted) {
+          this.deletedIds.add(ev.id);
+          this.unlinkIfUnused(ev);
+        }
+        logger.info(`[media] 超出容量 ${cfg.librarySize}，淘汰最久未用的 ${evicted.length} 张`);
+      }
+      this.persist();
+      return item;
+    });
   }
 
   /** 手动更新素材（管理页用） */
   update(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags' | 'kind'>>): MediaItem | null {
-    this.load();
-    const it = this.items.find((x) => x.id === id);
-    if (!it) return null;
-    if (patch.kind === 'sticker' || patch.kind === 'image') it.kind = patch.kind;
-    if (patch.description !== undefined) it.description = patch.description.trim().slice(0, 300);
-    if (patch.note !== undefined) it.note = patch.note.trim().slice(0, 500);
-    if (patch.tags !== undefined) it.tags = patch.tags.slice(0, 8);
-    this.persist();
-    return it;
+    return this.withLock(() => {
+      this.load();
+      const it = this.items.find((x) => x.id === id);
+      if (!it) return null;
+      if (patch.kind === 'sticker' || patch.kind === 'image') it.kind = patch.kind;
+      if (patch.description !== undefined) it.description = patch.description.trim().slice(0, 300);
+      if (patch.note !== undefined) it.note = patch.note.trim().slice(0, 500);
+      if (patch.tags !== undefined) it.tags = patch.tags.slice(0, 8);
+      this.persist();
+      return it;
+    });
   }
 
   /** 删除素材（管理页用），同时删本地备份 */
   remove(id: string): boolean {
-    this.load();
-    const target = this.items.find((x) => x.id === id);
-    if (!target) return false;
-    this.deletedIds.add(id);
-    this.items = this.items.filter((x) => x.id !== id);
-    if (target.localFile) {
-      try {
-        const f = path.join(this.mediaDir(), target.localFile);
-        if (fs.existsSync(f)) fs.unlinkSync(f);
-      } catch (e) { logger.debug(`[media] 删本地备份失败（忽略）：${e}`); }
-    }
-    this.persist();
-    return true;
+    return this.withLock(() => {
+      this.load();
+      const target = this.items.find((x) => x.id === id);
+      if (!target) return false;
+      this.deletedIds.add(id);
+      this.items = this.items.filter((x) => x.id !== id);
+      this.unlinkIfUnused(target);
+      this.persist();
+      return true;
+    });
   }
 
   /** 扫描全库去重 + 清垃圾：
@@ -208,7 +294,7 @@ export class MediaLibrary {
    *  Phase 4 清 localFile 指向不存在文件的条目（丢失）
    *  Phase 5 清没有 localFile 的条目（脏数据）
    *  返回各阶段统计。 */
-  async dedup(): Promise<{ itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number }> {
+  async dedup(): Promise<{ itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number }> {
     this.load();
     // ========== Phase 1: 补 hash（只从本地备份算，不再碰 URL） ==========
     const missing = this.items.filter((x) => !x.imageHash);
@@ -259,21 +345,21 @@ export class MediaLibrary {
 
     // ========== Phase 3: media 目录冗余文件去重 ==========
     let filesRemoved = 0;
+    const scannedFiles: Array<{ file: string; hash: string }> = [];
     {
       this.scannedMediaCache = null;
       const dir = this.mediaDir();
       if (fs.existsSync(dir)) {
         const allFiles = fs.readdirSync(dir);
-        const fileHashes: Array<{ file: string; hash: string }> = [];
         for (const f of allFiles) {
           try {
             const buf = fs.readFileSync(path.join(dir, f));
             const r = await dHashBuffer(buf);
-            if (r.hash) fileHashes.push({ file: f, hash: r.hash });
+            if (r.hash) scannedFiles.push({ file: f, hash: r.hash });
           } catch { /* 跳过 */ }
         }
         const keepFile = new Map<string, string>();
-        for (const fh of fileHashes) {
+        for (const fh of scannedFiles) {
           const existing = [...keepFile.entries()].find(([h]) => h === fh.hash || isSimilar(h, fh.hash, 10));
           if (existing) {
             const fpath = path.join(dir, fh.file);
@@ -293,14 +379,32 @@ export class MediaLibrary {
       }
     }
 
-    // ========== Phase 4: 清 localFile 指向不存在文件的条目 ==========
+    // ========== Phase 4: 清 localFile 指向不存在文件的条目（先按 hash 尝试修复，修不了才清） ==========
     let missingRemoved = 0;
+    let repaired = 0;
     {
       const dir = this.mediaDir();
-      const gone = this.items.filter((x) => !fs.existsSync(path.join(dir, x.localFile)));
+      const gone: MediaItem[] = [];
+      for (const x of this.items) {
+        if (x.localFile && fs.existsSync(path.join(dir, x.localFile))) continue;
+        // 修复：按 imageHash 找回实际文件（例如 add 复用了旧文件但 localFile 写错）
+        let fixed: string | null = null;
+        if (x.imageHash) {
+          const hit = scannedFiles.find((fh) => fh.hash === x.imageHash || isSimilar(fh.hash, x.imageHash!, 10));
+          if (hit) fixed = hit.file;
+        }
+        if (fixed) {
+          logger.info(`[media] dedup Phase4 修复：${x.id} localFile ${x.localFile} → ${fixed}`);
+          x.localFile = fixed;
+          repaired++;
+        } else {
+          gone.push(x);
+        }
+      }
       if (gone.length > 0) {
+        const goneIds = new Set(gone.map((g) => g.id));
         gone.forEach((x) => this.deletedIds.add(x.id));
-        this.items = this.items.filter((x) => fs.existsSync(path.join(dir, x.localFile)));
+        this.items = this.items.filter((x) => !goneIds.has(x.id));
         missingRemoved = gone.length;
         logger.info(`[media] dedup Phase4: 清理 ${missingRemoved} 条本地文件丢失的素材`);
       }
@@ -318,11 +422,11 @@ export class MediaLibrary {
       }
     }
 
-    if (itemsRemoved > 0 || filesRemoved > 0 || missingRemoved > 0 || orphanRemoved > 0) {
+    if (itemsRemoved > 0 || filesRemoved > 0 || missingRemoved > 0 || orphanRemoved > 0 || repaired > 0) {
       this.persist();
-      logger.info(`[media] dedup done: dupItems=${itemsRemoved}, dupFiles=${filesRemoved}, missing=${missingRemoved}, orphan=${orphanRemoved}, keep=${this.items.length}`);
+      logger.info(`[media] dedup done: dupItems=${itemsRemoved}, dupFiles=${filesRemoved}, missing=${missingRemoved}, orphan=${orphanRemoved}, repaired=${repaired}, keep=${this.items.length}`);
     }
-    return { itemsRemoved, filesRemoved, missingRemoved, orphanRemoved };
+    return { itemsRemoved, filesRemoved, missingRemoved, orphanRemoved, repaired };
   }
 
   /** 按对话内容找相似素材候选（全库都是本地，无 URL 过期之忧） */
@@ -356,11 +460,14 @@ export class MediaLibrary {
   }
 
   markUsed(id: string) {
-    const it = this.get(id);
-    if (!it) return;
-    it.useCount++;
-    it.lastUsedAt = Date.now();
-    this.persist();
+    this.withLock(() => {
+      this.load();
+      const it = this.get(id);
+      if (!it) return;
+      it.useCount++;
+      it.lastUsedAt = Date.now();
+      this.persist();
+    });
   }
 
   /** 读取本地备份的二进制（用于「二进制直传」给 QQ API）。上限 5MB */
