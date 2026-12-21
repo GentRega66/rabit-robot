@@ -429,7 +429,7 @@ export class NewBotEngine {
             for (let i = 0; i < msg.images.length; i++) {
               const img = msg.images[i];
               const r = visionResults[i] ?? visionResults[0];
-              if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
+              if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg, r.tags);
             }
           }
         }
@@ -444,7 +444,7 @@ export class NewBotEngine {
           for (let i = 0; i < msg.images.length; i++) {
             const img = msg.images[i];
             const r = visionResults[i] ?? visionResults[0];
-            if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
+            if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg, r.tags);
           }
         }
         msg.images = undefined; // 已消化，后续流程只看 content
@@ -1050,6 +1050,7 @@ export class NewBotEngine {
     description: string,
     kind: 'sticker' | 'image',
     msg: { groupOpenid?: string; username?: string },
+    tags?: string[],
   ) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
@@ -1059,7 +1060,7 @@ export class NewBotEngine {
       const ct = res.headers.get('content-type') ?? '';
       const ext = ct.includes('gif') ? 'gif' : ct.includes('png') ? 'png' : 'jpg';
       await this.mediaLibrary.add(
-        { buf, ext, description, kind, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
+        { buf, ext, description, kind, tags, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
         this.config.media,
       );
     } catch { /* 下载失败跳过，不影响回复 */ }
@@ -1118,11 +1119,12 @@ export class NewBotEngine {
 
     // 解析图片 token：表情包从素材库拿本地 Buffer，远程图片（生图结果）也走二进制直传
     const resolveImage = async (token: string): Promise<{ buf?: Buffer; fileName?: string; stickerId: string }> => {
-      const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
-      if (stickerId) {
-        const it = this.mediaLibrary.get(stickerId);
+      // sticker 后面可以是素材 id，也可以是标签名（如 [sticker:开心]）：先按 id 找，找不到按标签挑一张
+      const ref = token.startsWith('sticker:') ? token.slice(8) : '';
+      if (ref) {
+        const it = this.mediaLibrary.get(ref) ?? this.mediaLibrary.pickByTag(ref) ?? null;
         const local = it ? this.mediaLibrary.localBuffer(it) : null;
-        return { buf: local?.data, fileName: local?.fileName, stickerId };
+        return { buf: local?.data, fileName: local?.fileName, stickerId: it?.id ?? '' };
       }
       // 远程图片（生图 API 返回的 URL）：fetch 拿 Buffer 再二进制直传
       try {
@@ -1144,12 +1146,14 @@ export class NewBotEngine {
         if (!buf || !fileName) { logger.warn(`[media] 图片不可用，跳过: ${images[j].slice(0, 40)}`); continue; }
         if (buf.length > 5 * 1024 * 1024) { logger.warn(`[media] 图片超过 5MB，跳过`); continue; }
         try {
+          // QQ 对同一个 replyMessageId 的第二次回复会报 40054005 去重（image-gen 插件同样处理），
+          // 图片不传 replyMessageId，作为主动消息发
           const ok = await this.qq.sendMediaBuffer(
             reply.channelId,
             buf,
             fileName,
             !!reply.dm,
-            reply.replyMessageId,
+            undefined,
             nextReplySeq(),
             1,
           );
@@ -1235,13 +1239,13 @@ async function isImageTooLarge(url: string): Promise<boolean> {
 
 /**
  * 从回复正文中抽出图片标记：
- *   ![描述](https://...png) 或 [img:https://...png] 或 [sticker:素材id]
+ *   ![描述](https://...png) 或 [img:https://...png] 或 [sticker:素材id或标签名]
  * 返回去掉标记后的纯文本，以及待发送的 token 列表（受 max 限制）。
  * max=0 时只清理标记、不发送——用于「媒体能力关闭」。
  */
 function extractImages(content: string, max: number): { text: string; images: string[] } {
   const images: string[] = [];
-  const re = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[img:\s*(https?:\/\/[^\s\]]+)\]|\[sticker:\s*([a-z0-9]+)\]/gi;
+  const re = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[img:\s*(https?:\/\/[^\s\]]+)\]|\[sticker:\s*([^\s\]]+)\]/gi;
   const text = content
     .replace(re, (_m, a: string, b: string, c: string) => {
       if (max > 0 && images.length < max) {

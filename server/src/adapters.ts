@@ -2,7 +2,7 @@
  * LLM Chat Adapter — 本地 / DSH 双通道
  */
 
-import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, HandleOptions, LLMProvider, TranscriptLine } from './types.js';
+import type { BotConfig, BotContext, BotReply, ChatAdapter, ChatMessage, HandleOptions, LLMProvider, MediaItem, TranscriptLine } from './types.js';
 import { sessionKeyOf } from './types.js';
 import { getActiveProvider } from './config.js';
 import { chat, chatWithTools } from './llm-provider.js';
@@ -15,6 +15,7 @@ import { describeImages, imageToDataUrl } from './vision.js';
 import type { InnerLife } from './inner-life.js';
 import type { KnowledgeBase } from './knowledge.js';
 import type { MediaLibrary } from './media-library.js';
+import { ALL_STICKER_TAGS, matchStickerTags } from './sticker-tags.js';
 import type { PluginManager } from './plugin-manager.js';
 
 /** 按字符长度截断；超出时追加省略标记 */
@@ -146,20 +147,14 @@ export class LocalLLMAdapter implements ChatAdapter {
     }
 
     // ===== 2.5 图片 / 表情包能力 =====
-    // 关闭时明确禁止输出图片标记；开启时给出群内素材候选，由模型自己判断要不要发。
+    // 关闭时明确禁止输出图片标记；开启时告诉模型可用的固定标签（发图由系统按标签自动挑，不注入素材候选）。
     const mediaCfg = this.config.media;
     if (!mediaCfg.enabled) {
       systemPrompt += `\n\n# 媒体能力\n当前不支持发送图片或表情包，不要输出任何图片、表情包或 [img:] / [sticker:] 标记。`;
-    } else if (mediaCfg.stickers && this.media && Math.random() < (mediaCfg.stickerProbability ?? 0.3)) {
-      // 按概率决定是否给模型注入表情包候选（避免每次都给导致模型过度使用）
-      const cands = this.media.suggest(msg.content, mediaCfg, 4);
-      if (cands.length) {
-        const lines = cands.map((c) => `- ${c.id}：[${c.kind === 'sticker' ? '表情包' : '图片'}] ${c.description}`).join('\n');
-        systemPrompt +=
-          `\n\n# 可用素材候选（当前概率命中）\n` +
-          `下面是群里出现过的表情包/图片。是否发、发哪张由你自己判断：只有和当前情绪/场景确实贴切时才发，` +
-          `拿不准就不发，不要为了发图而发。要发时在正文里写 \`[sticker:ID]\`（一条最多一张），不要把 ID 念出来。\n\n${lines}`;
-      }
+    } else if (mediaCfg.stickers) {
+      systemPrompt +=
+        `\n\n# 表情包\n想在回复里配表情包时，可以在正文末尾写 \`[sticker:标签]\`（标签只能从这些里选：${ALL_STICKER_TAGS.join('、')}）。` +
+        `没有合适的就不写，别硬凑。`;
     }
 
     // ===== 2.6 AI 生图能力 =====
@@ -411,9 +406,28 @@ ${lines}`;
         );
       }
 
+      // ===== 5.5 表情包：按概率 + 标签自动选图 =====
+      // 模型自己写了 [sticker:…] 就不重复配；否则概率命中后按「用户消息 + 回复」匹配标签，
+      // 从对应标签池里挑一张（池空回落到「日常」）。
+      let finalAnswer = answer;
+      const media = this.media;
+      if (mediaCfg.enabled && mediaCfg.stickers && media && !/\[sticker:/i.test(answer)) {
+        const p = Math.max(0, Math.min(1, mediaCfg.stickerProbability ?? 0.3));
+        if (Math.random() < p) {
+          const tags = matchStickerTags(`${msg.content}\n${answer}`);
+          let picked: MediaItem | null = null;
+          for (const t of tags) {
+            picked = media.pickByTag(t);
+            if (picked) break;
+          }
+          if (!picked) picked = media.pickByTag('日常');
+          if (picked) finalAnswer = `${answer} [sticker:${picked.id}]`;
+        }
+      }
+
       // 群消息返回 groupOpenid，频道消息返回 channelId
       const target = msg.groupOpenid || msg.channelId;
-      return { channelId: target, content: answer, replyMessageId: msg.id };
+      return { channelId: target, content: finalAnswer, replyMessageId: msg.id };
     } catch (err: any) {
       logger.error(`[adapter:local] 调用 LLM 失败 (provider=${llm.provider.id})`, err?.message ?? err);
       return null;

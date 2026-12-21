@@ -317,11 +317,11 @@ export interface MediaItem {
   localFile: string;
   /** 素材类型：sticker=表情包（用于对话中复用），image=普通图片（群友分享的风景/截图等） */
   kind: 'sticker' | 'image';
-  /** 识图生成的描述（1-2 行摘要，用于 bi-gram 相似场景匹配） */
+  /** 简短画面描述（一句话，≤60 字；识图/批量打标生成） */
   description: string;
   /** 自然语言备注（手动写的场合/情绪说明，用于 LLM 选素材时参考） */
   note?: string;
-  /** 检索标签（从描述里提炼的关键词，手动也能改） */
+  /** 固定词表标签（见 sticker-tags.ts，如「开心」「日常」；发图时按标签选图） */
   tags: string[];
   groupId?: string;
   senderName?: string;

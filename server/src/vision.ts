@@ -9,20 +9,23 @@ import type { BotConfig, ChatImage } from './types.js';
 import { getActiveProvider } from './config.js';
 import { visionChat } from './llm-provider.js';
 import { logger } from './logger.js';
+import { normalizeStickerTags, stickerTagPromptList } from './sticker-tags.js';
 
 const MAX_BYTES = 8 * 1024 * 1024;
-/** 素材描述上限：150 字足够做 bi-gram 匹配，太长会在 prompt 里爆上下文 */
-const MAX_DESC_CHARS = 150;
+/** 素材描述上限：60 字一句话，够用且不占 prompt 上下文（标签另存 tags 字段） */
+const MAX_DESC_CHARS = 60;
 const CACHE_LIMIT = 300;
 
 /** 同一张图只识一次（QQ 图片链接稳定，重复消息/重试都能命中） */
 const cache = new Map<string, VisionResult>();
 
 export interface VisionResult {
-  /** 精简描述，1-2 行 */
+  /** 简短描述，一句话（≤60 字） */
   desc: string;
   /** 素材类型：表情包（用于对话中表达情绪） / 普通图片（分享场景/内容） */
   kind: 'sticker' | 'image';
+  /** 固定词表标签（kind=sticker 时 1-3 个，kind=image 时为空数组） */
+  tags: string[];
 }
 
 function normalizeUrl(url: string): string {
@@ -67,11 +70,16 @@ function parseVisionOutput(raw: string): VisionResult {
       // 严格判断：只有明确写了 sticker 才认，其他一律 image
       const kind = String(obj.kind ?? '').toLowerCase() === 'sticker' ? 'sticker' : 'image';
       const desc = String(obj.desc ?? obj.description ?? '').trim();
-      if (desc) return { kind, desc: sanitizeText(desc) };
+      if (desc) {
+        let tags = normalizeStickerTags(obj.tags);
+        if (kind === 'sticker' && !tags.length) tags = ['日常'];
+        if (kind === 'image') tags = [];
+        return { kind, desc: sanitizeText(desc), tags };
+      }
     }
   } catch { /* JSON 格式不对，保守降级 */ }
   // Fallback：描述为空也返回 image + 原始文本（至少能让消息正文有描述）
-  return { kind: 'image', desc: sanitizeText(raw) };
+  return { kind: 'image', desc: sanitizeText(raw), tags: [] };
 }
 
 /**
@@ -81,7 +89,7 @@ function parseVisionOutput(raw: string): VisionResult {
 function buildVisionPrompt(originalPrompt: string): string {
   return [
     '请用纯 JSON 格式返回，不要输出任何 JSON 以外的文字。格式严格如下：',
-    '{"kind":"sticker 或 image","desc":"简短描述"}',
+    '{"kind":"sticker 或 image","desc":"简短描述","tags":["开心"]}',
     '',
     '═══ kind 判断规则（非常重要，仔细看正反例）═══',
     '',
@@ -107,10 +115,17 @@ function buildVisionPrompt(originalPrompt: string): string {
     '简单记：能在群里单独甩出来表达情绪 ≈ sticker；其他一律 image。',
     '',
     '═══ desc 要求═══',
-    '- 1-2 行，≤100 字',
-    '- 说清楚画面主体，是 sticker 要补一句"表达XX情绪"',
-    '- 图中配字原样引用但精简',
-    '- 不要废话、不要"这是一张...的图片"这种套话',
+    '- 一句话、不超过 30 字',
+    '- 说清画面主体 + 表情/情绪',
+    '- 图中配字可精简引用',
+    '- 不要编号、不要 Markdown、不要「这是一张…」套话',
+    '',
+    '═══ tags 要求═══',
+    '- kind 为 sticker 时，从下面的固定词表里选 1-3 个最贴切的标签（只能从词表里选，不要自创）',
+    '- kind 为 image 时 tags 必须是空数组 []',
+    '',
+    '固定词表（格式「标签：含义」）：',
+    stickerTagPromptList(),
   ].join('\n');
 }
 

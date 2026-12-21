@@ -635,8 +635,33 @@ export interface MediaItem {
   source?: 'vision-auto' | 'manual' | 'image-gen';
 }
 
+export interface StickerTagDef {
+  tag: string;
+  desc: string;
+}
+
+export interface StickerTagGroup {
+  key: 'daily' | 'emotion';
+  label: string;
+  tags: StickerTagDef[];
+}
+
+export interface MediaLibraryResponse {
+  ok: boolean;
+  data: MediaItem[];
+  tagGroups?: StickerTagGroup[];
+}
+
 export function fetchMediaLibrary() {
-  return api<{ ok: boolean; data: MediaItem[] }>('/api/media-library');
+  return api<MediaLibraryResponse>('/api/media-library');
+}
+
+/** 智能标注：用 LLM 给未标注素材自动打标签并重写简短描述，force=true 重标全部 */
+export function retagMediaLibrary(force = false) {
+  return api<{ ok: boolean; updated: number; failed: number; total: number }>('/api/media-library/retag', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
+  });
 }
 
 export function createMediaItem(body: { url?: string; base64?: string; description: string; note?: string; tags?: string[] }) {

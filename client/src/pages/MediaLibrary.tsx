@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  App, Button, Card, Col, Empty, Image, Input, Modal, Row, Space, Spin, Tag, Typography, Upload,
+  App, Button, Card, Col, Empty, Image, Input, Modal, Row, Segmented, Select, Space, Spin, Tag,
+  Typography, Upload,
 } from 'antd';
 import {
-  DeleteOutlined, EditOutlined, PictureOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
-  UploadOutlined,
+  DeleteOutlined, EditOutlined, PictureOutlined, PlusOutlined, ReloadOutlined, RobotOutlined,
+  SearchOutlined, UploadOutlined,
 } from '@ant-design/icons';
-import { fetchMediaLibrary, updateMediaItem, deleteMediaItem, createMediaItem, dedupMediaLibrary, type MediaItem } from '../api';
+import {
+  fetchMediaLibrary, updateMediaItem, deleteMediaItem, createMediaItem, dedupMediaLibrary,
+  retagMediaLibrary,
+  type MediaItem, type StickerTagGroup,
+} from '../api';
 import PageHeader from '../components/PageHeader';
 
 const { Text } = Typography;
@@ -18,11 +23,38 @@ const SOURCE_LABEL: Record<string, string> = {
   'image-gen': '生图自动',
 };
 
+type Category = 'all' | 'daily' | 'emotion' | 'untagged';
+type TagCategory = 'daily' | 'emotion';
+
+/** 标签按所属分类着色：日常=蓝，情绪=品红，未知=灰 */
+function tagColorOf(tag: string, tagCategory: Record<string, TagCategory>): string {
+  const cat = tagCategory[tag];
+  if (cat === 'daily') return 'blue';
+  if (cat === 'emotion') return 'magenta';
+  return 'default';
+}
+
+/** 按分类分组的标签下拉选项 */
+function buildTagOptions(tagGroups: StickerTagGroup[], withDesc: boolean) {
+  return tagGroups.map((g) => ({
+    label: g.label,
+    options: g.tags.map((t) => ({
+      value: t.tag,
+      label: withDesc ? `${t.tag}（${t.desc}）` : t.tag,
+      title: t.desc,
+    })),
+  }));
+}
+
 export default function MediaLibrary() {
   const { message, modal } = App.useApp();
 
   const [items, setItems] = useState<MediaItem[]>([]);
+  const [tagGroups, setTagGroups] = useState<StickerTagGroup[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retagging, setRetagging] = useState(false);
+  const [category, setCategory] = useState<Category>('all');
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [keyword, setKeyword] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<MediaItem | null>(null);
@@ -30,21 +62,85 @@ export default function MediaLibrary() {
 
   const reload = async () => {
     setLoading(true);
-    const { ok, data } = await fetchMediaLibrary();
-    if (ok) setItems(data);
-    setLoading(false);
+    try {
+      const { ok, data, tagGroups: groups } = await fetchMediaLibrary();
+      if (ok) {
+        setItems(data);
+        setTagGroups(groups ?? []);
+      }
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '加载素材失败');
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => { void reload(); }, []);
 
-  const filtered = keyword
-    ? items.filter((x) =>
-        x.description.includes(keyword) ||
-        x.note?.includes(keyword) ||
-        x.tags.some((t) => t.includes(keyword)),
-      )
-    : items;
+  const tagCategory = useMemo(() => {
+    const map: Record<string, TagCategory> = {};
+    for (const g of tagGroups) {
+      for (const t of g.tags) map[t.tag] = g.key;
+    }
+    return map;
+  }, [tagGroups]);
+
+  const dailyLabel = tagGroups.find((g) => g.key === 'daily')?.label ?? '日常使用';
+  const emotionLabel = tagGroups.find((g) => g.key === 'emotion')?.label ?? '情绪表达';
+
+  const categoryOptions = useMemo<Array<{ label: string; value: Category }>>(() => [
+    { label: '全部', value: 'all' },
+    { label: dailyLabel, value: 'daily' },
+    { label: emotionLabel, value: 'emotion' },
+    { label: '未标注', value: 'untagged' },
+  ], [dailyLabel, emotionLabel]);
+
+  const tagOptions = useMemo(() => buildTagOptions(tagGroups, true), [tagGroups]);
+  const tagSelectOptions = useMemo(() => buildTagOptions(tagGroups, false), [tagGroups]);
+
+  const filtered = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return items.filter((x) => {
+      if (category === 'daily' || category === 'emotion') {
+        if (!x.tags.some((t) => tagCategory[t] === category)) return false;
+      } else if (category === 'untagged') {
+        if (x.tags.length > 0) return false;
+      }
+      if (tagFilter && !x.tags.includes(tagFilter)) return false;
+      if (kw) {
+        const hit = x.tags.some((t) => t.toLowerCase().includes(kw))
+          || x.description.toLowerCase().includes(kw)
+          || (x.note ?? '').toLowerCase().includes(kw);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [items, category, tagFilter, keyword, tagCategory]);
+
+  const taggedCount = useMemo(() => items.filter((x) => x.tags.length > 0).length, [items]);
+  const untaggedCount = items.length - taggedCount;
 
   const srcOf = (x: MediaItem): string => `/media/${x.localFile}`;
+
+  const handleRetag = async () => {
+    setRetagging(true);
+    try {
+      const { ok, updated, failed, total } = await retagMediaLibrary(false);
+      if (!ok) {
+        message.error('智能标注失败');
+        return;
+      }
+      if (total === 0) {
+        message.info('没有需要标注的素材');
+      } else {
+        message.success(`已标注 ${updated} 张${failed ? `，失败 ${failed}` : ''}`);
+      }
+      await reload();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '智能标注失败');
+    } finally {
+      setRetagging(false);
+    }
+  };
 
   const handleDedup = () => {
     modal.confirm({
@@ -92,21 +188,21 @@ export default function MediaLibrary() {
           <PageHeader
             icon={<PictureOutlined />}
             title="表情包库"
-            description="本地图片素材与去重管理"
+            description="按标签分类，发送时按标签选图"
           />
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {items.length} 条素材 · 点击缩略图预览大图
+            共 {items.length} 张 · 已标注 {taggedCount} · 未标注 {untaggedCount}
           </Text>
         </div>
         <Space wrap>
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="搜索 description / note / tags"
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            style={{ width: 240 }}
-          />
+          <Button
+            icon={<RobotOutlined />}
+            loading={retagging}
+            title="用 AI 给未标注素材自动打标签并重写简短描述"
+            onClick={() => void handleRetag()}
+          >
+            智能标注
+          </Button>
           <Button
             icon={<ReloadOutlined />}
             title="像素级去重 + 清文件丢失 + 清脏数据"
@@ -118,14 +214,38 @@ export default function MediaLibrary() {
         </Space>
       </div>
 
+      <Space wrap>
+        <Segmented
+          value={category}
+          options={categoryOptions}
+          onChange={(v) => setCategory(v as Category)}
+        />
+        <Select
+          allowClear
+          placeholder="按标签筛选"
+          value={tagFilter ?? undefined}
+          options={tagOptions}
+          onChange={(v) => setTagFilter((v as string | undefined) ?? null)}
+          style={{ width: 200 }}
+        />
+        <Input
+          allowClear
+          prefix={<SearchOutlined />}
+          placeholder="搜索标签 / 描述 / 备注"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          style={{ width: 200 }}
+        />
+      </Space>
+
       <Spin spinning={loading}>
         {!loading && filtered.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
               items.length === 0
-                ? '还没有素材。群里发图时 autoCollect 会自动收录，或者点右上角手动加。'
-                : '没匹配上，换个关键词试试？'
+                ? '还没有素材，点「手动新增」添加，或群内发图自动收录。'
+                : '没有符合条件的素材，换个筛选或关键词试试。'
             }
           />
         ) : (
@@ -135,6 +255,7 @@ export default function MediaLibrary() {
                 <ThumbTile
                   item={x}
                   src={srcOf(x)}
+                  tagCategory={tagCategory}
                   onClick={() => setPreviewing(x)}
                 />
               </Col>
@@ -145,6 +266,8 @@ export default function MediaLibrary() {
 
       {showAdd && (
         <AddDialog
+          tagGroups={tagGroups}
+          tagOptions={tagSelectOptions}
           onCancel={() => setShowAdd(false)}
           onAdd={async (body) => {
             const { ok } = await createMediaItem(body);
@@ -162,6 +285,7 @@ export default function MediaLibrary() {
         <PreviewDialog
           item={previewing}
           src={srcOf(previewing)}
+          tagCategory={tagCategory}
           onClose={() => setPreviewing(null)}
           onEdit={() => {
             setEditing(previewing);
@@ -173,6 +297,7 @@ export default function MediaLibrary() {
       {editing && (
         <EditDialog
           item={editing}
+          tagOptions={tagSelectOptions}
           onCancel={() => setEditing(null)}
           onSave={async (patch) => {
             const { ok } = await updateMediaItem(editing.id, patch);
@@ -191,8 +316,14 @@ export default function MediaLibrary() {
 }
 
 /** 缩略图小方块：方形裁切 + 悬停高亮，点击打开预览 */
-function ThumbTile({ item, src, onClick }: { item: MediaItem; src: string; onClick: () => void }) {
+function ThumbTile({ item, src, tagCategory, onClick }: {
+  item: MediaItem;
+  src: string;
+  tagCategory: Record<string, TagCategory>;
+  onClick: () => void;
+}) {
   const [broken, setBroken] = useState(false);
+  const firstTag = item.tags[0];
   return (
     <Card
       hoverable
@@ -203,7 +334,7 @@ function ThumbTile({ item, src, onClick }: { item: MediaItem; src: string; onCli
     >
       <div
         className="relative"
-        title={item.description.slice(0, 80)}
+        title={item.description}
         style={{ width: '100%', aspectRatio: '1 / 1', overflow: 'hidden', background: '#F6F7FB' }}
       >
         {broken ? (
@@ -221,19 +352,29 @@ function ThumbTile({ item, src, onClick }: { item: MediaItem; src: string; onCli
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         )}
-        {item.source && (
-          <Tag
-            color="blue"
-            style={{ position: 'absolute', top: 4, left: 4, marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}
-          >
-            {SOURCE_LABEL[item.source] ?? item.source}
-          </Tag>
-        )}
         <Tag
           color={item.kind === 'sticker' ? 'magenta' : 'default'}
           style={{ position: 'absolute', top: 4, right: 4, marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}
         >
           {item.kind === 'sticker' ? '表情' : '图片'}
+        </Tag>
+        <Tag
+          color={firstTag ? tagColorOf(firstTag, tagCategory) : 'default'}
+          style={{
+            position: 'absolute',
+            bottom: 4,
+            left: 4,
+            marginInlineEnd: 0,
+            fontSize: 10,
+            lineHeight: '16px',
+            paddingInline: 4,
+            maxWidth: 'calc(100% - 8px)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {firstTag ?? '未标注'}
         </Tag>
       </div>
     </Card>
@@ -241,12 +382,20 @@ function ThumbTile({ item, src, onClick }: { item: MediaItem; src: string; onCli
 }
 
 /** 点击缩略图后的大图预览弹窗 */
-function PreviewDialog({ item, src, onClose, onEdit, onDelete }: {
+function PreviewDialog({ item, src, tagCategory, onClose, onEdit, onDelete }: {
   item: MediaItem; src: string;
+  tagCategory: Record<string, TagCategory>;
   onClose: () => void; onEdit: () => void; onDelete: () => void;
 }) {
-  const tags = item.tags.join(' · ') || '—';
   const date = new Date(item.createdAt).toLocaleString();
+  const sourceLabel = SOURCE_LABEL[item.source ?? ''] ?? item.source;
+  const kindLabel = item.kind === 'sticker' ? '表情包' : '图片';
+  const metaParts = [
+    sourceLabel,
+    kindLabel,
+    date,
+    item.useCount > 0 ? `用了 ${item.useCount} 次` : null,
+  ].filter(Boolean);
   return (
     <Modal
       open
@@ -272,37 +421,42 @@ function PreviewDialog({ item, src, onClose, onEdit, onDelete }: {
           />
         </div>
         <Space size={6} wrap>
-          <Tag color="blue" style={{ marginInlineEnd: 0 }}>{SOURCE_LABEL[item.source ?? ''] ?? '—'}</Tag>
-          <Tag color={item.kind === 'sticker' ? 'magenta' : 'default'} style={{ marginInlineEnd: 0 }}>
-            {item.kind === 'sticker' ? '表情包' : '图片'}
-          </Tag>
-          <Text type="secondary" style={{ fontSize: 12 }}>{date}</Text>
-          {item.useCount > 0 && <Text type="secondary" style={{ fontSize: 12 }}>· 用了 {item.useCount} 次</Text>}
-          <Tag color="green" style={{ marginInlineEnd: 0 }}>本地</Tag>
-          {item.imageHash && (
-            <Tag color="purple" style={{ marginInlineEnd: 0, fontFamily: 'monospace' }}>hash {item.imageHash}</Tag>
+          {item.tags.length > 0 ? (
+            item.tags.map((t) => (
+              <Tag key={t} color={tagColorOf(t, tagCategory)} style={{ marginInlineEnd: 0 }}>
+                {t}
+              </Tag>
+            ))
+          ) : (
+            <Tag style={{ marginInlineEnd: 0 }}>未标注</Tag>
           )}
         </Space>
-        <Text>{item.description}</Text>
+        {item.description && (
+          <Text style={{ fontSize: 14 }}>{item.description}</Text>
+        )}
         {item.note && (
           <div style={{ background: '#FAFAFC', borderRadius: 8, padding: '6px 10px' }}>
             <Text type="secondary" style={{ fontSize: 12 }}>备注：{item.note}</Text>
           </div>
         )}
-        <Text type="secondary" style={{ fontSize: 12 }}>标签：{tags}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {metaParts.join(' · ')}
+        </Text>
       </div>
     </Modal>
   );
 }
 
-function AddDialog({ onCancel, onAdd }: {
+function AddDialog({ tagGroups, tagOptions, onCancel, onAdd }: {
+  tagGroups: StickerTagGroup[];
+  tagOptions: ReturnType<typeof buildTagOptions>;
   onCancel: () => void;
   onAdd: (body: { url?: string; base64?: string; description: string; note?: string; tags?: string[] }) => void;
 }) {
   const [url, setUrl] = useState('');
   const [desc, setDesc] = useState('');
   const [note, setNote] = useState('');
-  const [tags, setTags] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
   const [file, setFile] = useState<File | null>(null);
 
   const submit = async () => {
@@ -315,7 +469,13 @@ function AddDialog({ onCancel, onAdd }: {
         r.readAsDataURL(file);
       });
     }
-    onAdd({ url: url.trim() || undefined, base64, description: desc.trim(), note: note.trim() || undefined, tags: tags.split(/[\s,，]+/).filter(Boolean) });
+    onAdd({
+      url: url.trim() || undefined,
+      base64,
+      description: desc.trim(),
+      note: note.trim() || undefined,
+      tags,
+    });
   };
 
   return (
@@ -329,7 +489,7 @@ function AddDialog({ onCancel, onAdd }: {
       okButtonProps={{ disabled: !desc.trim() || (!url.trim() && !file) }}
     >
       <div className="flex flex-col gap-3">
-        <Field label="图片文件（或 URL）" hint="选本地文件直接上传，或贴 URL">
+        <Field label="图片文件（或 URL）" hint="选本地文件上传，或贴图片 URL">
           <div className="flex items-center gap-2">
             <Upload
               accept="image/*"
@@ -342,37 +502,57 @@ function AddDialog({ onCancel, onAdd }: {
           </div>
           {file && <Text type="secondary" style={{ fontSize: 12 }}>{file.name}</Text>}
         </Field>
-        <Field label="Description *" hint="bi-gram 相似度匹配用，建议一句话">
-          <Input.TextArea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} />
+        <Field label="简短描述 *">
+          <Input.TextArea
+            rows={2}
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+            placeholder="一句话：画面主体 + 表情/情绪，≤30 字"
+          />
         </Field>
-        <Field label="Note（可选）">
-          <Input.TextArea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：群友发可爱表情包时用" />
+        <Field label="标签">
+          <Select
+            mode="multiple"
+            allowClear
+            value={tags}
+            onChange={(v) => setTags(v as string[])}
+            options={tagOptions}
+            placeholder={tagGroups.length > 0 ? '选择 1-3 个标签' : '暂无标签分类'}
+            style={{ width: '100%' }}
+            maxTagCount="responsive"
+          />
         </Field>
-        <Field label="Tags（可选，空格或逗号分隔）">
-          <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="可爱 表情包 脸红" />
+        <Field label="备注（可选）">
+          <Input.TextArea
+            rows={2}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="比如：群友发可爱表情包时用"
+          />
         </Field>
       </div>
     </Modal>
   );
 }
 
-function EditDialog({ item, onCancel, onSave }: {
+function EditDialog({ item, tagOptions, onCancel, onSave }: {
   item: MediaItem;
+  tagOptions: ReturnType<typeof buildTagOptions>;
   onCancel: () => void;
   onSave: (patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>) => void;
 }) {
   const [desc, setDesc] = useState(item.description);
   const [note, setNote] = useState(item.note ?? '');
-  const [tags, setTags] = useState(item.tags.join(' '));
+  const [tags, setTags] = useState<string[]>(item.tags);
   return (
     <Modal
       open
       title="编辑素材"
       onCancel={onCancel}
       onOk={() => onSave({
-        description: desc.trim(),
+        description: desc.trim() || item.description,
         note: note.trim() || undefined,
-        tags: tags.split(/[\s,，]+/).filter(Boolean),
+        tags,
       })}
       okText="保存"
       cancelText="取消"
@@ -388,14 +568,33 @@ function EditDialog({ item, onCancel, onSave }: {
             style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
           />
         </div>
-        <Field label="Description（bi-gram 匹配用）">
-          <Input.TextArea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} />
+        <Field label="简短描述">
+          <Input.TextArea
+            rows={2}
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+            placeholder="一句话：画面主体 + 表情/情绪，≤30 字"
+          />
         </Field>
-        <Field label="Note（场合 / 情绪备注）">
-          <Input.TextArea rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
+        <Field label="标签">
+          <Select
+            mode="multiple"
+            allowClear
+            value={tags}
+            onChange={(v) => setTags(v as string[])}
+            options={tagOptions}
+            placeholder="选择 1-3 个标签"
+            style={{ width: '100%' }}
+            maxTagCount="responsive"
+          />
         </Field>
-        <Field label="Tags（空格或逗号分隔）">
-          <Input value={tags} onChange={(e) => setTags(e.target.value)} />
+        <Field label="备注（可选）">
+          <Input.TextArea
+            rows={2}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="使用场合补充说明"
+          />
         </Field>
       </div>
     </Modal>

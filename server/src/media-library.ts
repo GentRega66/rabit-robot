@@ -334,6 +334,22 @@ export class MediaLibrary {
       .map((r) => r.x);
   }
 
+  /** 按标签挑一张表情包：同标签下优先 useCount 最少（少用过的先发），同分随机；池空返回 null */
+  pickByTag(tag: string): MediaItem | null {
+    this.load(); // 跨进程：子 bot 库可能被另一进程更新过
+    const pool = this.items.filter((x) => x.kind === 'sticker' && x.tags?.includes(tag));
+    if (!pool.length) return null;
+    const minUse = Math.min(...pool.map((x) => x.useCount ?? 0));
+    const cands = pool.filter((x) => (x.useCount ?? 0) === minUse);
+    return cands[Math.floor(Math.random() * cands.length)];
+  }
+
+  /** 某标签下的表情包数量 */
+  countByTag(tag: string): number {
+    this.load();
+    return this.items.filter((x) => x.kind === 'sticker' && x.tags?.includes(tag)).length;
+  }
+
   get(id: string): MediaItem | undefined {
     return this.items.find((x) => x.id === id);
   }

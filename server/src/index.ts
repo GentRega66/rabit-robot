@@ -14,6 +14,9 @@ import { CLIENT_DIST, BUILTIN_PLUGIN_DIR, DATA_DIR } from './paths.js';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
+import { MediaLibrary } from './media-library.js';
+import { STICKER_TAG_GROUPS } from './sticker-tags.js';
+import { classifyStickers } from './sticker-tagger.js';
 import { logger } from './logger.js';
 import { generateFromDescription, parseRawTextIntoDocs, extractTextFromFile } from './kb-ai.js';
 import { compilePersona, compileEmergentPersona } from './persona-compiler.js';
@@ -1249,7 +1252,11 @@ app.get('/api/media-library', (_req, res) => {
     .list()
     .sort((a: any, b: any) => b.createdAt - a.createdAt)
     .map((x: any) => ({ ...x }));
-  res.json({ ok: true, data: items });
+  res.json({
+    ok: true,
+    data: items,
+    tagGroups: STICKER_TAG_GROUPS.map((g) => ({ key: g.key, label: g.label, tags: g.tags.map((t) => ({ tag: t.tag, desc: t.desc })) })),
+  });
 });
 
 // 手动新增素材（管理页用）：给 URL 或给 base64 都行，fetch 拿 Buffer 后存本地
@@ -1323,7 +1330,6 @@ app.post('/api/media-library/dedup', async (_req, res) => {
   results.push({ bot: 'main', ...main, remaining: engine.mediaLibrary.list().length });
   const botsDir = path.join(process.cwd(), 'server', 'bots');
   if (fs.existsSync(botsDir)) {
-    const { MediaLibrary } = await import('./media-library.js');
     for (const botId of fs.readdirSync(botsDir)) {
       const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
       if (!fs.existsSync(subJson)) continue;
@@ -1339,6 +1345,52 @@ app.post('/api/media-library/dedup', async (_req, res) => {
     orphanRemoved: a.orphanRemoved + r.orphanRemoved,
   }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0 });
   res.json({ ok: true, ...total, perBot: results });
+});
+
+// 批量重新打标：用当前激活的 LLM 给表情包补固定词表标签 + 简短描述
+// 默认只处理没有 tags 的；force=true 全部重打。同时扫描 bots/*/data/media-library.json
+app.post('/api/media-library/retag', async (req, res) => {
+  try {
+    if (!engine?.config) {
+      res.status(400).json({ ok: false, error: 'engine 未就绪' });
+      return;
+    }
+    const force = !!(req.body ?? {}).force;
+    const libs: Array<{ name: string; lib: MediaLibrary }> = [];
+    if (engine.mediaLibrary) libs.push({ name: 'main', lib: engine.mediaLibrary });
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        libs.push({ name: botId, lib: new MediaLibrary(subJson) });
+      }
+    }
+    let updated = 0;
+    let failed = 0;
+    let total = 0;
+    for (const { name, lib } of libs) {
+      const targets = lib.list().filter((x) => x.kind === 'sticker' && (force || !x.tags?.length));
+      if (!targets.length) continue;
+      total += targets.length;
+      const results = await classifyStickers(engine.config, targets);
+      let libUpdated = 0;
+      let libFailed = 0;
+      for (const it of targets) {
+        const r = results.get(it.id);
+        if (!r) { libFailed++; continue; }
+        const u = lib.update(it.id, { tags: r.tags, description: r.desc || it.description });
+        if (u) libUpdated++;
+        else libFailed++;
+      }
+      updated += libUpdated;
+      failed += libFailed;
+      logger.info(`[media] retag ${name}: total=${targets.length}, updated=${libUpdated}, failed=${libFailed}`);
+    }
+    res.json({ ok: true, updated, failed, total });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // 直接发表情包到指定群（debug 用）
