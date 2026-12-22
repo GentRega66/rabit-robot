@@ -704,3 +704,20 @@ export function dedupMediaLibrary() {
     method: 'POST',
   });
 }
+
+export interface QQTestResponse {
+  ok: boolean;
+  expiresIn?: number;
+  gatewayUrl?: string;
+  botUsername?: string;
+  sandbox?: boolean;
+  code?: number | string;
+  message: string;
+}
+
+export function testQQCredentials(input: { appId: string; appSecret: string; sandbox?: boolean }) {
+  return api<QQTestResponse>('/api/qq/test', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}

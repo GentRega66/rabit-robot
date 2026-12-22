@@ -308,6 +308,116 @@ app.post('/api/test-dsh', async (req, res) => {
   }
 });
 
+// QQ 凭据一键连通性测试：用请求里的 AppID/AppSecret 独立换取 Token 并探测 /gateway，
+// 不改动正在运行的 engine.qq 实例
+app.post('/api/qq/test', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as any;
+    const appId = String(body.appId ?? config.qq.appId ?? '').trim();
+    const rawSecret = String(body.appSecret ?? '').trim();
+    const storedAppId = String(config.qq.appId ?? '').trim();
+    const storedSecret = String(config.qq.appSecret ?? '').trim();
+    // 前端回显的密钥是脱敏值（含 ●）或未填时，仅在 appId 与已保存配置一致时回退到已保存密钥，
+    // 避免拿旧密钥去测一个新 AppID
+    const appSecret =
+      !rawSecret || rawSecret.includes('●')
+        ? appId === storedAppId
+          ? storedSecret
+          : ''
+        : rawSecret;
+    const sandbox = typeof body.sandbox === 'boolean' ? body.sandbox : !!config.qq.sandbox;
+
+    if (!appId || !appSecret) {
+      return res.json({ ok: false, message: '请先填写完整的 AppID 和 AppSecret' });
+    }
+    if (!/^\d{5,}$/.test(appId)) {
+      return res.json({ ok: false, message: 'AppID 格式不正确（应为纯数字，可在 QQ 开放平台「开发管理」查看）' });
+    }
+
+    const apiBase = sandbox ? 'https://sandbox.api.bot.qq.com' : 'https://api.bot.qq.com';
+
+    // 1. 换取 Access Token（与 qq-client.ts 的 ensureToken 完全一致）
+    const r = await fetch(`${apiBase}/app/getAppAccessToken`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appId, clientSecret: appSecret }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data: any = await r.json().catch(() => ({}));
+
+    if (!data?.access_token) {
+      const code = data?.code;
+      const rawMsg = String(data?.message ?? `HTTP ${r.status}`);
+      const codeStr = String(code ?? '');
+      let hint = '';
+      if (/whitelist|11292|白名单|\bip\b/i.test(rawMsg) || codeStr === '11292') {
+        hint = '服务器公网 IP 未加入 QQ 开放平台的 IP 白名单，请前往开放平台 → 开发管理 → IP 白名单添加本机出口 IP';
+      } else if (
+        /secret|appid|clientsecret|鉴权|认证失败/i.test(rawMsg) ||
+        ['100007', '100005', '401', '403'].includes(codeStr)
+      ) {
+        hint = 'AppID 或 AppSecret 不正确，请核对 QQ 开放平台开发设置中的密钥（重置过密钥需填最新值）';
+      }
+      return res.json({
+        ok: false,
+        code,
+        message: hint ? `${rawMsg}（${hint}）` : `换取 Access Token 失败：${rawMsg}`,
+      });
+    }
+
+    const token = String(data.access_token);
+    const authHeaders = { authorization: `QQBot ${token}`, 'content-type': 'application/json' };
+
+    // 2. 调用 /gateway 验证网关权限与 IP 白名单（换 token 阶段通常不校验白名单，调 REST 才会触发 11292）；
+    //    /users/@me 取机器人昵称，失败不阻塞
+    const [gwRes, meRes] = await Promise.all([
+      fetch(`${apiBase}/gateway`, { headers: authHeaders, signal: AbortSignal.timeout(10_000) }),
+      fetch(`${apiBase}/users/@me`, { headers: authHeaders, signal: AbortSignal.timeout(10_000) }).catch(() => null),
+    ]);
+
+    if (!gwRes.ok) {
+      const errText = await gwRes.text().catch(() => '');
+      let errJson: any = null;
+      try {
+        errJson = JSON.parse(errText);
+      } catch {
+        /* 非 JSON 响应，保留原始文本 */
+      }
+      const gwCode = errJson?.code;
+      const gwMsg = String(errJson?.message ?? (errText || `HTTP ${gwRes.status}`));
+      if (/whitelist|11292|白名单|\bip\b/i.test(gwMsg) || String(gwCode ?? '') === '11292') {
+        return res.json({
+          ok: false,
+          code: gwCode,
+          message: 'Token 换取成功，但调用网关接口被拒：服务器出口 IP 未加入 QQ 开放平台 IP 白名单！',
+        });
+      }
+      return res.json({
+        ok: false,
+        code: gwCode,
+        message: `Token 换取成功，但调用网关接口失败：${gwMsg}`,
+      });
+    }
+
+    const gwData: any = await gwRes.json().catch(() => null);
+    const meData: any = meRes?.ok ? await meRes.json().catch(() => null) : null;
+
+    res.json({
+      ok: true,
+      expiresIn: Number(data.expires_in ?? 7200),
+      gatewayUrl: gwData?.url ?? '',
+      botUsername: meData?.username ?? undefined,
+      sandbox,
+      message: `凭据有效${meData?.username ? `（机器人：${meData.username}）` : ''}，网关可正常连接`,
+    });
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      return res.json({ ok: false, message: '连接 QQ 官方接口超时（10s），请检查本机网络' });
+    }
+    res.json({ ok: false, message: err?.message ?? String(err) });
+  }
+});
+
 // ╔══════════════════════════════════════════════════════╗
 // ║ ② 系统状态（日志 / 统计 / Token 用量）                      ║
 // ╚══════════════════════════════════════════════════════╝

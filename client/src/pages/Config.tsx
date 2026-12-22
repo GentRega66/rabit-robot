@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   App,
@@ -13,6 +13,7 @@ import {
   Divider,
   Empty,
   Input,
+  Menu,
   Modal,
   Radio,
   Segmented,
@@ -20,7 +21,6 @@ import {
   Slider,
   Space,
   Switch,
-  Tabs,
   Tag,
   Typography,
   theme,
@@ -47,6 +47,7 @@ import {
   PictureOutlined,
   PlusOutlined,
   RobotOutlined,
+  RocketOutlined,
   SaveOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -58,6 +59,8 @@ import {
 } from '@ant-design/icons';
 import { api, type BotConfig, type RunMode, type Persona, type PersonaMode, type EmergentPersona, type LLMProvider, type ProviderProtocol, type DiscoveredModel, type ActiveEmbedder, type ImageGenConfig } from '../api';
 import PageHeader from '../components/PageHeader';
+import SetupWizard from '../components/SetupWizard';
+import { CONFIG_TAB_GROUPS, evaluateConfigHealth } from '../utils/configHealth';
 import { SAKURA_ACCENT } from '../theme';
 
 const { Title, Text, Paragraph } = Typography;
@@ -254,7 +257,22 @@ export default function Config() {
   const [pulling, setPulling] = useState(false);
   const [pluginOpen, setPluginOpen] = useState(false);
   const [pluginDraft, setPluginDraft] = useState('');
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState(0);
+  const [searchParams] = useSearchParams();
   const dirtyOnce = useRef(false);
+
+  // 从 /config?wizard=1&step=N 或 /config?tab=xxx 进入时，自动打开向导 / 定位 Tab
+  useEffect(() => {
+    if (searchParams.get('wizard') === '1') {
+      const s = Number(searchParams.get('step') ?? 0);
+      setWizardStep(Number.isFinite(s) ? Math.max(0, Math.min(4, Math.round(s))) : 0);
+      setWizardOpen(true);
+    }
+    const tab = searchParams.get('tab');
+    if (tab && TABS.some((t) => t.id === tab)) setActive(tab as TabId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 加载
   useEffect(() => {
@@ -399,6 +417,9 @@ export default function Config() {
     return e;
   }, [cfg]);
   const hasErr = Object.keys(errors).length > 0;
+
+  // 配置体检（就绪度 / 问题 / 各 Tab 状态）
+  const health = useMemo(() => evaluateConfigHealth(cfg), [cfg]);
 
   // 不经过校验的自动保存（discover 等场景）
   const autoSaveSkipValidation = async () => {
@@ -744,6 +765,14 @@ export default function Config() {
           description={statusText}
         />
         <Space wrap>
+          <Button
+            type="primary"
+            ghost
+            icon={<RocketOutlined />}
+            onClick={() => { setWizardStep(0); setWizardOpen(true); }}
+          >
+            配置向导
+          </Button>
           <Button icon={<DownloadOutlined />} onClick={exportYAML}>导出配置</Button>
           <Button icon={<UndoOutlined />} danger disabled={!dirty} onClick={reset}>放弃改动</Button>
           <Button
@@ -769,33 +798,83 @@ export default function Config() {
         />
       )}
 
-      <Tabs
-        tabPosition="left"
-        activeKey={active}
-        onChange={(k) => setActive(k as TabId)}
-        items={TABS.map((t) => {
-          const llmErrKeys = Object.keys(errors).filter((k) => k.startsWith('p_') || k === 'activeProvider' || k === 'activeModel' || k === 'providers');
-          const hasError = (t.id === 'llm' && llmErrKeys.length > 0) ||
-                           (t.id === 'dsh' && (errors.dshEndpoint || errors.dshEndpointUrl)) ||
-                           (t.id === 'advanced' && errors.port);
-          return {
-            key: t.id,
-            label: (
-              <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2, padding: '4px 0', maxWidth: 180 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  {t.icon}
-                  <span>{t.label}</span>
-                  {hasError && <Badge status="error" />}
-                </span>
-                <span style={{ fontSize: 11, opacity: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {t.hint(cfg)}
-                </span>
-              </span>
-            ),
-            children: panes[t.id],
-          };
-        })}
-      />
+      {/* 配置体检提示：核心必配未完成 → 引导；有冲突/隐患 → 列出并可一键跳转 */}
+      {(!health.coreReady || health.issues.some((i) => i.level === 'error')) && (
+        <Alert
+          style={{ marginBottom: 16 }}
+          type={health.coreReady ? 'error' : 'warning'}
+          showIcon
+          message={
+            !health.coreReady
+              ? `配置还没完成：核心必配 ${health.coreDoneCount}/${health.coreTotalCount} 项已完成，建议用「配置向导」3 步走完`
+              : `发现 ${health.issues.filter((i) => i.level === 'error').length} 项配置冲突需要处理`
+          }
+          description={
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              {!health.coreReady && health.coreSteps.filter((s) => !s.ok).map((s) => (
+                <div key={s.key} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <ExclamationCircleOutlined style={{ color: '#faad14' }} />
+                  <span><b>{s.title}</b>：{s.summary}</span>
+                  <Button size="small" type="link" onClick={() => { setWizardStep(s.wizardStep); setWizardOpen(true); }}>{s.actionLabel}（向导）</Button>
+                  <Button size="small" type="link" onClick={() => setActive(s.tab as TabId)}>在配置页打开</Button>
+                </div>
+              ))}
+              {health.issues.filter((i) => i.level === 'error').map((i) => (
+                <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <ExclamationCircleOutlined style={{ color: '#ff4d4f' }} />
+                  <span><b>{i.title}</b>：{i.description}</span>
+                  <Button size="small" type="link" onClick={() => setActive(i.tab as TabId)}>{i.actionLabel}</Button>
+                </div>
+              ))}
+            </Space>
+          }
+        />
+      )}
+
+      {/* 左侧分组导航（按功能分区，带各 Tab 状态徽标）+ 右侧配置内容 */}
+      <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+        <AntCard
+          size="small"
+          style={{ width: 252, flexShrink: 0, position: 'sticky', top: 0 }}
+          styles={{ body: { padding: 6 } }}
+        >
+          <Menu
+            mode="inline"
+            selectedKeys={[active]}
+            onClick={({ key }) => setActive(key as TabId)}
+            style={{ borderInlineEnd: 0 }}
+            items={CONFIG_TAB_GROUPS.map((g) => ({
+              type: 'group' as const,
+              key: g.key,
+              label: g.title,
+              children: g.tabs.flatMap((id) => {
+                const t = TABS.find((x) => x.id === id);
+                if (!t) return [];
+                const st = health.tabStatus[t.id];
+                return [{
+                  key: t.id,
+                  icon: t.icon,
+                  label: (
+                    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2, maxWidth: 168 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>{t.label}</span>
+                        {st === 'error' && <Badge status="error" />}
+                        {st === 'warning' && <Badge status="warning" />}
+                      </span>
+                      <span style={{ fontSize: 11, opacity: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t.hint(cfg)}
+                      </span>
+                    </span>
+                  ),
+                }];
+              }),
+            }))}
+          />
+        </AntCard>
+        <AntCard size="small" style={{ flex: 1, minWidth: 0 }} styles={{ body: { padding: 16 } }}>
+          {panes[active]}
+        </AntCard>
+      </div>
 
       <Modal
         title="启用插件"
@@ -816,6 +895,20 @@ export default function Config() {
           autoFocus
         />
       </Modal>
+
+      <SetupWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        cfg={cfg}
+        setCfg={setCfg}
+        initialStep={wizardStep}
+        onSaved={(saved) => {
+          setOrigin(saved);
+          dirtyOnce.current = false;
+          setMsg({ type: 'ok', text: '保存成功，已热重载生效' });
+          setTimeout(() => setMsg(null), 3000);
+        }}
+      />
     </div>
   );
 }
