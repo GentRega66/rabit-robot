@@ -13,7 +13,6 @@ import {
   Divider,
   Empty,
   Input,
-  Menu,
   Modal,
   Radio,
   Segmented,
@@ -838,38 +837,77 @@ export default function Config() {
           style={{ width: 252, flexShrink: 0, position: 'sticky', top: 0 }}
           styles={{ body: { padding: 6 } }}
         >
-          <Menu
-            mode="inline"
-            selectedKeys={[active]}
-            onClick={({ key }) => setActive(key as TabId)}
-            style={{ borderInlineEnd: 0 }}
-            items={CONFIG_TAB_GROUPS.map((g) => ({
-              type: 'group' as const,
-              key: g.key,
-              label: g.title,
-              children: g.tabs.flatMap((id) => {
-                const t = TABS.find((x) => x.id === id);
-                if (!t) return [];
-                const st = health.tabStatus[t.id];
-                return [{
-                  key: t.id,
-                  icon: t.icon,
-                  label: (
-                    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2, maxWidth: 168 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <span>{t.label}</span>
-                        {st === 'error' && <Badge status="error" />}
-                        {st === 'warning' && <Badge status="warning" />}
+          {/* 用自定义列表而不是 antd Menu：Menu 的项固定单行高度，两行（标题+摘要）会被裁切 */}
+          <nav style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {CONFIG_TAB_GROUPS.map((g) => (
+              <div key={g.key}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#8c8c8c', padding: '10px 10px 4px' }}>
+                  {g.title}
+                </div>
+                {g.tabs.map((id) => {
+                  const t = TABS.find((x) => x.id === id);
+                  if (!t) return null;
+                  const isActive = active === id;
+                  const st = health.tabStatus[t.id];
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setActive(t.id)}
+                      title={`${t.label} · ${t.hint(cfg)}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '7px 10px',
+                        border: 'none',
+                        borderRadius: 8,
+                        cursor: 'pointer',
+                        background: isActive ? 'rgba(110, 98, 184, 0.12)' : 'transparent',
+                        color: isActive ? '#5b4fa6' : '#2E3248',
+                        font: 'inherit',
+                        transition: 'background .2s',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', marginTop: 2, fontSize: 16, lineHeight: 1 }}>
+                        {t.icon}
                       </span>
-                      <span style={{ fontSize: 11, opacity: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {t.hint(cfg)}
+                      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 14,
+                            fontWeight: isActive ? 600 : 400,
+                            lineHeight: '20px',
+                          }}
+                        >
+                          <span>{t.label}</span>
+                          {st === 'error' && <Badge status="error" />}
+                          {st === 'warning' && <Badge status="warning" />}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            lineHeight: '15px',
+                            color: '#8c8c8c',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {t.hint(cfg)}
+                        </span>
                       </span>
-                    </span>
-                  ),
-                }];
-              }),
-            }))}
-          />
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
         </AntCard>
         <AntCard size="small" style={{ flex: 1, minWidth: 0 }} styles={{ body: { padding: 16 } }}>
           {panes[active]}
