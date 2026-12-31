@@ -19,7 +19,7 @@ import { MoodStore } from './mood.js';
 import { ProactiveChatter } from './proactive.js';
 import { buildPersonaSystemPrompt, buildPersonaContext } from './persona-compiler.js';
 import { shouldReplyLLM, replyGate } from './should-reply.js';
-import { describeImages } from './vision.js';
+import { describeImageFromBuffer, type VisionResult } from './vision.js';
 import { MediaLibrary } from './media-library.js';
 import { getActiveProvider, getActiveEmbedderProvider } from './config.js';
 import { BUILTIN_PLUGIN_DIR } from './paths.js';
@@ -417,36 +417,67 @@ export class NewBotEngine {
     // 关闭时只留一个占位，至少让模型知道"对方发过图"。
     if (msg.images?.length) {
       const v = this.config.vision;
-      if (v?.enabled && v.mode === 'native') {
+      const visionOn = !!v?.enabled;
+      const native = visionOn && v!.mode === 'native';
+      const needCollect = this.config.media.enabled && this.config.media.stickers && this.config.media.autoCollect;
+
+      if (native) {
         // 图片直传：原图交给 adapter 随主模型请求发出（最准），这里只补个占位文本
         if (!msg.content.trim()) msg.content = '（发了一张图片）';
-        // native 模式没有文字描述；若开了素材收集，额外识别一次专门用于打标入库
-        if (this.config.media.enabled && this.config.media.stickers) {
-          const visionResults = await describeImages(this.config, msg.images);
-          // autoCollect 关掉就不自动入库（手动模式只在群里说"存这张"时触发）
-          // 只收录表情包（kind=sticker），普通图片（kind=image）跳过不入库
-          if (this.config.media.autoCollect) {
-            for (let i = 0; i < msg.images.length; i++) {
-              const img = msg.images[i];
-              const r = visionResults[i] ?? visionResults[0];
-              if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
+        // 只在需要自动收集素材时，才额外走「本地哈希预检 → 模型判定 → 入库」
+        if (needCollect && visionOn) {
+          for (const img of msg.images) {
+            if (!img.url) continue;
+            const info = await this.fetchImageBuffer(img.url);
+            if (!info) continue;
+            // ① 先本地比哈希：库中已有同图 → 跳过模型判断
+            const dup = await this.mediaLibrary.findDuplicateByBuffer(info.buf);
+            if (dup) {
+              logger.debug(`[media] 命中已有素材 ${dup.id}（本地哈希），跳过模型判断`);
+              continue;
             }
+            // ② 未命中 → 交给视觉模型判断类型（只收表情包）
+            const r = await describeImageFromBuffer(this.config, img.url, info.buf, info.mime);
+            if (!r || r.kind !== 'sticker') continue;
+            await this.mediaLibrary.add(
+              { buf: info.buf, ext: info.ext, description: r.desc, kind: r.kind, tags: r.tags, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
+              this.config.media,
+            );
           }
         }
       } else {
-        const visionResults = await describeImages(this.config, msg.images);
-        const block = visionResults.length
-          ? visionResults.map((r, i) => `[图片${visionResults.length > 1 ? i + 1 : ''}：${r.desc}]`).join(' ')
-          : '（发了一张图片）';
-        msg.content = `${msg.content} ${block}`.trim();
-        // 顺手收录进素材库 —— 只收表情包，普通图片跳过
-        if (this.config.media.enabled && this.config.media.stickers && this.config.media.autoCollect) {
-          for (let i = 0; i < msg.images.length; i++) {
-            const img = msg.images[i];
-            const r = visionResults[i] ?? visionResults[0];
-            if (r && img.url && r.kind === 'sticker') await this.collectImage(img.url, r.desc, r.kind, msg);
+        // 非 native：需要模型描述拼进消息正文。
+        // 每张图流程：下载一次 → 本地 dHash 查重（命中则复用库里描述、不调模型）→ 未命中才交模型判断 → 表情包才入库
+        const results: VisionResult[] = [];
+        if (visionOn) {
+          for (const img of msg.images) {
+            if (!img.url) continue;
+            const info = await this.fetchImageBuffer(img.url);
+            if (!info) continue;
+            // ① 先本地比哈希：库中已有同图 → 直接用已有描述，不再调视觉模型
+            const dup = await this.mediaLibrary.findDuplicateByBuffer(info.buf);
+            if (dup) {
+              logger.debug(`[media] 命中已有素材 ${dup.id}（本地哈希），跳过模型调用`);
+              results.push({ desc: dup.description, kind: dup.kind ?? 'sticker', tags: dup.tags ?? [] });
+              continue;
+            }
+            // ② 未命中 → 交给视觉模型判断（类型 + 描述 + 标签）
+            const r = await describeImageFromBuffer(this.config, img.url, info.buf, info.mime);
+            if (!r) continue;
+            results.push(r);
+            // ③ 只收录表情包（kind=sticker），普通图片跳过不入库
+            if (needCollect && r.kind === 'sticker') {
+              await this.mediaLibrary.add(
+                { buf: info.buf, ext: info.ext, description: r.desc, kind: r.kind, tags: r.tags, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
+                this.config.media,
+              );
+            }
           }
         }
+        const block = results.length
+          ? results.map((r, i) => `[图片${results.length > 1 ? i + 1 : ''}：${r.desc}]`).join(' ')
+          : '（发了一张图片）';
+        msg.content = `${msg.content} ${block}`.trim();
         msg.images = undefined; // 已消化，后续流程只看 content
       }
     }
@@ -620,15 +651,20 @@ export class NewBotEngine {
 
     // 合成消息的 atBot = 只要有一条被 @ 就算（确保重要消息不被漏掉）
     const anyAt = items.some((it) => it.msg.atBot || it.urgent);
+    // ⚠️ 合并消息的 id 必须是 QQ 原始消息 id（用于被动回复的 msg_id）：
+    // 之前写成 `${first.id}_merged_${Date.now()}`，QQ 会直接返回 40034024
+    // 「请求参数 msg_id 无效或越权」，导致所有合并批次的回复全部发送失败。
+    // 取批次里最新一条的 id：最不容易过期（msg_id 有 5 分钟有效期）。
+    const last = items[items.length - 1].msg;
 
     return {
       ...first,
-      id: `${first.id}_merged_${Date.now()}`,
+      id: last.id,
       content: mergedContent,
       atBot: anyAt,
       // images 保留第一张
       images: first.images,
-      timestamp: items[items.length - 1].msg.timestamp,
+      timestamp: last.timestamp,
     };
   }
 
@@ -1043,26 +1079,23 @@ export class NewBotEngine {
   /** 今日已发图计数（不再需要，移除） */
   // private mediaSentToday = { day: '', count: 0 };
 
-  /** 把一张群里的图片收录进素材库：先 fetch URL 拿 Buffer → 存本地备份 → 算 dHash 去重。
-   *  这是入库时唯一碰公网 URL 的地方——拿到 Buffer 之后就跟公网无关了。 */
-  private async collectImage(
-    url: string,
-    description: string,
-    kind: 'sticker' | 'image',
-    msg: { groupOpenid?: string; username?: string },
-  ) {
+  /** 下载一张群图片为 Buffer（每张图只下一次：后续本地哈希预检、模型识图、入库共用同一份 Buffer） */
+  private async fetchImageBuffer(url: string): Promise<{ buf: Buffer; ext: string; mime: string } | null> {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) return;
+      const target = url.startsWith('//') ? `https:${url}` : url;
+      const res = await fetch(target, {
+        headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) RabbitRobot/0.1' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return null;
       const buf = Buffer.from(await res.arrayBuffer());
-      if (!buf.length || buf.length > 5 * 1024 * 1024) return;
-      const ct = res.headers.get('content-type') ?? '';
-      const ext = ct.includes('gif') ? 'gif' : ct.includes('png') ? 'png' : 'jpg';
-      await this.mediaLibrary.add(
-        { buf, ext, description, kind, groupId: msg.groupOpenid, senderName: msg.username, source: 'vision-auto' },
-        this.config.media,
-      );
-    } catch { /* 下载失败跳过，不影响回复 */ }
+      if (!buf.length || buf.length > 5 * 1024 * 1024) return null;
+      const mime = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0].trim() || 'image/jpeg';
+      const ext = mime.includes('gif') ? 'gif' : mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+      return { buf, ext, mime };
+    } catch {
+      return null; // 下载失败跳过，不影响回复
+    }
   }
 
   /** 媒体发送配额：只受 maxPerReply 单条回复上限约束，不再有每日总量限制 */
@@ -1118,11 +1151,12 @@ export class NewBotEngine {
 
     // 解析图片 token：表情包从素材库拿本地 Buffer，远程图片（生图结果）也走二进制直传
     const resolveImage = async (token: string): Promise<{ buf?: Buffer; fileName?: string; stickerId: string }> => {
-      const stickerId = token.startsWith('sticker:') ? token.slice(8) : '';
-      if (stickerId) {
-        const it = this.mediaLibrary.get(stickerId);
+      // sticker 后面可以是素材 id，也可以是标签名（如 [sticker:开心]）：先按 id 找，找不到按标签挑一张
+      const ref = token.startsWith('sticker:') ? token.slice(8) : '';
+      if (ref) {
+        const it = this.mediaLibrary.get(ref) ?? this.mediaLibrary.pickByTag(ref) ?? null;
         const local = it ? this.mediaLibrary.localBuffer(it) : null;
-        return { buf: local?.data, fileName: local?.fileName, stickerId };
+        return { buf: local?.data, fileName: local?.fileName, stickerId: it?.id ?? '' };
       }
       // 远程图片（生图 API 返回的 URL）：fetch 拿 Buffer 再二进制直传
       try {
@@ -1144,12 +1178,14 @@ export class NewBotEngine {
         if (!buf || !fileName) { logger.warn(`[media] 图片不可用，跳过: ${images[j].slice(0, 40)}`); continue; }
         if (buf.length > 5 * 1024 * 1024) { logger.warn(`[media] 图片超过 5MB，跳过`); continue; }
         try {
+          // QQ 对同一个 replyMessageId 的第二次回复会报 40054005 去重（image-gen 插件同样处理），
+          // 图片不传 replyMessageId，作为主动消息发
           const ok = await this.qq.sendMediaBuffer(
             reply.channelId,
             buf,
             fileName,
             !!reply.dm,
-            reply.replyMessageId,
+            undefined,
             nextReplySeq(),
             1,
           );
@@ -1235,13 +1271,13 @@ async function isImageTooLarge(url: string): Promise<boolean> {
 
 /**
  * 从回复正文中抽出图片标记：
- *   ![描述](https://...png) 或 [img:https://...png] 或 [sticker:素材id]
+ *   ![描述](https://...png) 或 [img:https://...png] 或 [sticker:素材id或标签名]
  * 返回去掉标记后的纯文本，以及待发送的 token 列表（受 max 限制）。
  * max=0 时只清理标记、不发送——用于「媒体能力关闭」。
  */
 function extractImages(content: string, max: number): { text: string; images: string[] } {
   const images: string[] = [];
-  const re = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[img:\s*(https?:\/\/[^\s\]]+)\]|\[sticker:\s*([a-z0-9]+)\]/gi;
+  const re = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[img:\s*(https?:\/\/[^\s\]]+)\]|\[sticker:\s*([^\s\]]+)\]/gi;
   const text = content
     .replace(re, (_m, a: string, b: string, c: string) => {
       if (max > 0 && images.length < max) {

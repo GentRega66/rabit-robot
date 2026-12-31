@@ -4,6 +4,82 @@
 
 ---
 
+## v0.5.1（2026-12-21）
+
+这个版本的核心是**表情包体系重做**（标签化 + 按标签选图发送 + 识图分类优化 + 素材库丢失修复），另外附带情绪状态机事件化、多机器人不分主次、QQ @ 判定修复等一批稳定性改进。
+
+### 一、表情包标签体系（0f3cddc / f2409ca）
+
+- **旧逻辑为什么从不发表情包**：概率命中后用消息文本和素材的 150 字冗长 `description + tags` 做 bi-gram 相似度匹配（阈值 0.12），素材 `tags` 全空 → 候选永远为空 → 模型永远拿不到候选 → 概率拉到 0.7 也从未发过表情包（日志 `已发送表情包` = 0，`useCount` 全 0）。
+- 新增 `server/src/sticker-tags.ts` 固定词表（两级 26 个标签）：
+  - **日常使用**（10）：日常 / 打招呼 / 收到 / 疑问 / 围观 / 敷衍 / 感谢 / 加油 / 安慰 / 晚安
+  - **情绪表达**（16）：开心 / 难过 / 悲伤 / 生气 / 惊讶 / 害羞 / 无语 / 得意 / 委屈 / 犯贱 / 疲惫 / 思考 / 害怕 / 嫌弃 / 期待 / 撒娇
+  - 每个标签带触发关键词；`matchStickerTags()` 从对话文本匹配标签（ASCII 关键词大小写不敏感），`normalizeStickerTags()` 过滤 LLM 返回的标签（只留词表内、去重、最多 3 个）
+- 识图（`vision.ts`）输出新增 `tags`（从词表选 1-3 个）并把 `desc` 压到 ≤30 字，新入库表情包自动带标签
+- 新增 `server/src/sticker-tagger.ts` + `POST /api/media-library/retag`：用激活 LLM 批量（10 条/批）给已有表情包打标签 + 重写短描述；支持 `providerId/modelId` 指定模型（activeLLM 不可用时可用备用模型）
+- **发送逻辑**：回复生成后按 `stickerProbability` 掷骰 → 用「用户消息 + 回复文本」匹配标签 → `pickByTag()` 从对应标签池挑图（优先 `useCount` 最少、同分随机）→ 自动在正文末尾附 `[sticker:id]`；没有匹配标签则回落「日常」池；模型也可自己写 `[sticker:标签]`（engine 支持中文标签解析）。`sendImages` 不再传 `replyMessageId`（同一 replyMessageId 二次回复会被 QQ 40054005 去重，与 image-gen 保持一致）
+- 管理页「表情包库」：分类筛选（全部/日常使用/情绪表达/图片/未标注）+ 标签筛选 + 搜索、卡片与预览只显示标签与简短描述、编辑/新增改为分组标签多选、统计行显示「共 N 张 · 表情包 X · 图片 Y · 已标注 M · 未标注 K」
+
+### 二、识图分类优化 + 重新识别（53c34ca）
+
+- 旧 prompt 让视觉模型在 `sticker / image` 二选一，实测误判严重：游戏商店/购买体力弹窗截图、播放器界面、机械键盘照片、车内导航、医院场景、四格漫画、年度长图等全被判成表情包（两库 241 条全部 `kind=sticker`）。
+- 新增 `describeImageBuffer()` 对本地文件重识别（不走 URL 缓存）；`POST /api/media-library/reclassify` 对现有 `kind=sticker` 逐张重跑识图（并发 4，支持 `providerId/modelId` 覆盖），改判为 `image` 的自动降级并清空标签
+- prompt 改为先细分 `subtype` 六类再推导 `kind`（`sticker`/`meme` → 表情包；`illustration`/`photo`/`screenshot`/`other` → 图片），并点名列出易误判反例
+- `PUT /api/media-library/:id` 支持透传 `kind`；`MediaLibrary.update()` 支持改 `kind`；管理页加「重新识别」按钮、分类加「图片」、编辑弹窗可手动改类型（表情包/图片）
+- 实测：241 张 → 53 张改判为图片（主库 10 / 大肥鱼 43）
+
+### 三、表情包库「丢失」修复（fa5f220 / c0d2211 / fb5f5d7）
+
+- **根因 1**：`add()` 忽略 `saveLocal()` 返回值——新图 dHash 命中 `media/` 已有文件（孤儿文件等）时复用旧文件不写新文件，但 `item.localFile` 仍写成 `${新id}.${ext}` → 悬空（界面显示「丢失」），随后被 dedup Phase4 删掉
+- **根因 2**：容量淘汰与 `persist()` 的 `diskOnly` 合并互相打架 → 内存 200 / 磁盘 206，列表时多时少（205↔200）像丢表情包
+- **根因 3**：多进程（控制台 retag/reclassify 独立实例 + 子 bot 进程）无锁读-改-写同一 json，会互相覆盖；`writeFileSync` 非原子，读进程可能读到半截 JSON
+- **根因 4**：dedup Phase3 让多条素材共享同一 `localFile` 后，`remove()`/淘汰直接删文件会误伤其他条目
+- **根因 5**：dedup Phase4 直接删除「本地文件缺失」的条目，不尝试按 `imageHash` 找回
+- **修复**：
+  - `add()` 接住 `saveLocal()` 实际文件名：复用文件被已有条目占用 → 视为重复返回该条目；是孤儿文件 → 直接认领；拿到锁后重读再查重；淘汰真正生效（登记 `deletedIds` + 删文件 + 日志）；查重落败时清掉刚写的新文件
+  - 新增 `withLock()` 跨进程文件锁（可重入、陈旧锁 5s 清理）+ `persist()` 临时文件 + rename 原子写，覆盖 add/update/remove/markUsed/persist
+  - 新增 `unlinkIfUnused()`：还有其它条目引用同一文件时不删
+  - dedup Phase4 先按 `imageHash` 匹配 media 文件修复 `localFile`，修不了才删；返回 `repaired`
+  - **dedup Phase6**：清理孤儿文件（`media/` 里没有任何条目引用的文件；10 分钟内新写入的保护不删），返回 `orphanFilesRemoved`；前端去重提示同步展示修复/孤儿文件数量
+  - **清理未标注**：`MediaLibrary.purgeUntagged()` + `POST /api/media-library/purge-untagged` + 管理页「清理未标注」按钮（删除 `tags` 为空的所有素材及本地文件，共享文件安全）
+- 现场验证：4 条悬空条目按 hash 找回文件修复；清理 43 个孤儿文件；清理 50 条未标注素材（均为改判后的普通图片）；素材库容量建议调大（本地已调至 1000）
+
+### 四、情绪状态机改为事件驱动（8210151）
+
+- 只对「@ 机器人 / 消息里叫了机器人名字 / 私聊」的消息做情绪判定（其余消息直接跳过，不调 LLM）；判定 prompt 改为判断「是否在针对机器人本人表达情绪」
+- NEU 消息完全不动数值（不再引用 `joyNeu` / `fatigueActivity`），三个值不再按说话频率累积
+- 同会话冷却：NEG 10 分钟 / POS 3 分钟；默认增量统一为 `joyPos 4 / joyNeg -4 / stressPos -4 / stressNeg 4 / fatigueNeg 2 / fatiguePosRelax -3 / affinityDelta 3`（`config.ts` 与 `mood.ts` 对齐）
+- 被旧逻辑推高的会话重置回基线（保留好感度）；控制台「互动 → 情绪状态机」说明文案同步更新
+
+### 五、多机器人：不分主次（181c1af）
+
+- 默认机器人（原「主机器人」）也可随时启停；停止状态持久化（`desiredRunning`），重启后不自动拉起，且控制台保持可用（可再手动启动）
+- 旧数据兼容：registry 里名为「主机器人」的显示为「默认机器人」
+
+### 六、QQ @ 判定与跨引擎去重锁修复（ae2d7db）
+
+- **@ 判定根因修复**：`mentions[].member_openid` 是 32 位十六进制 OpenID，与原代码比对的纯数字 `appId` 永远不相等 → 所有群 @ 被误判为「@的是别的机器人」直接跳过。改用官方 `mentions[].is_you` 字段判断，保留事件类型/自身 openid 学习兜底；无法判断时不再吞消息
+- **去重锁修复**：锁 key 从「群」精确到「群 + 消息内容」，此前只按群加锁会在 30 秒窗口内挡住自己后续所有回复；插件锁/复读锁同步修正
+- 调试日志补充 `mentions` 明细（`:bot` / `:me` 标记）
+
+### 七、AI 生图修复（068c5a3）
+
+- `LOOSE_HINT_RE` 带 `g` 标志导致 `.test()` 保留 `lastIndex` 状态污染 → 绘画请求偶发完全不触发；去掉 `g`
+- 消息超过 500 字直接 `return null` 且无日志 → 放宽到 2000 且超长只截断不丢弃
+- 补充「生图能力」system prompt 段，避免模型否认自己有画图能力
+
+### 八、脚本修复（8dc253f）
+
+- `scripts/up.sh` 宿主残留进程检测：含空格 cwd 改用 `lsof -p <pid> -a -d cwd -Fn | sed` 取完整路径（原 `awk '{print $NF}'` 把 `/…/Code/New Bot/server` 截成 `Bot/server` 导致漏判）；`pgrep -f` 的三选分支改用 ERE 的 `|`（原来误用 BRE 的 `\|` 永远匹配不到）
+
+### 升级说明
+
+- 无破坏性变更：依赖未变（仅版本号升到 0.5.1），重启即可生效
+- 素材库数据结构兼容：新增字段/标签不影响旧数据；建议升级后在「表情包库」点一次「智能标注」（给存量素材补标签）与「一键去重」（修复悬空条目 + 清孤儿文件），存量未标注素材可点「清理未标注」删除
+- `media.librarySize` 默认 200：素材多时请按需调大（本次本地已调至 1000）；超出上限会按「淘汰最久未用的」真正删除（含本地文件）
+
+---
+
 ## v0.5.0（2026-12-18）
 
 这个版本做的是**前端控制台的全面 Ant Design 化重构**——把原本手搓的 Tailwind 组件、五彩斑斓的「樱花粉 + 天空蓝」主题、满屏的原生 `alert/confirm/prompt`，一次性收敛成一套统一、低调、可维护的 AntD 界面。后端接口与业务逻辑**零改动**。

@@ -221,8 +221,8 @@ export const schema = z.object({
     autoCollect: z.boolean().default(true),
     /** 发送表情包/图片的概率 0-1，仅对 sticker 候选生效 */
     stickerProbability: z.number().min(0).max(1).default(0.3),
-    /** 素材库容量上限，本地存储建议 200 左右 */
-    librarySize: z.number().min(10).max(2000).default(200),
+    /** 素材库容量上限，最低 100、默认 1000、设 0 表示无上限 */
+    librarySize: z.number().min(0).max(99999).default(1000),
     maxPerReply: z.number().min(0).max(4).default(2),
     /** AI 生图（跟识图/语音一样是基线能力，可单独开关） */
     image: z.object({
@@ -249,7 +249,7 @@ export const schema = z.object({
     stickers: true,
     autoCollect: true,
     stickerProbability: 0.3,
-    librarySize: 200,
+    librarySize: 1000,
     maxPerReply: 2,
     image: {
       enabled: false,

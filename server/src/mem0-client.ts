@@ -332,7 +332,7 @@ export class Mem0Client {
     try {
       const placeholders = ids.map(() => '?').join(',');
       const rows = db
-        .prepare(`SELECT id, json_extract(payload, '$.createdAt') AS createdAt FROM vectors WHERE id IN (${placeholders})`)
+        .prepare(`SELECT id, CASE WHEN json_valid(payload) THEN json_extract(payload, '$.createdAt') END AS createdAt FROM vectors WHERE id IN (${placeholders})`)
         .all(...ids) as { id: string; createdAt: string | null }[];
       const map = new Map(rows.map((r) => [r.id, r.createdAt]));
       for (const m of list) {
@@ -396,11 +396,11 @@ export class Mem0Client {
     const Database = (await import('better-sqlite3')).default;
     const db = new Database(dbPath, { readonly: true });
     try {
-      const clauses: string[] = [];
+      const clauses: string[] = ['json_valid(payload)'];
       const params: string[] = [];
-      if (scope?.agentId) { clauses.push(`json_extract(payload, '$.agent_id') = ?`); params.push(scope.agentId); }
-      if (scope?.userId)  { clauses.push(`json_extract(payload, '$.user_id')  = ?`); params.push(scope.userId); }
-      const sql = `SELECT COUNT(*) c FROM vectors${clauses.length ? ' WHERE ' + clauses.join(' AND ') : ''}`;
+      if (scope?.agentId) { clauses.push(`CASE WHEN json_valid(payload) THEN json_extract(payload, '$.agent_id') END = ?`); params.push(scope.agentId); }
+      if (scope?.userId)  { clauses.push(`CASE WHEN json_valid(payload) THEN json_extract(payload, '$.user_id')  END = ?`); params.push(scope.userId); }
+      const sql = `SELECT COUNT(*) c FROM vectors WHERE ${clauses.join(' AND ')}`;
       return (db.prepare(sql).get(...params) as { c: number })?.c ?? 0;
     } finally { db.close(); }
   }
@@ -417,17 +417,19 @@ export class Mem0Client {
     const Database = (await import('better-sqlite3')).default;
     const db = new Database(dbPath, { readonly: true });
     try {
-      const clauses: string[] = [];
+      // ⚠️ vectors.payload 可能存在个别损坏行（非法 JSON）：json_extract 遇到会抛 malformed JSON。
+      // 用 CASE WHEN json_valid(payload) THEN ... END 包一层：CASE 保证惰性求值，坏行直接跳过不炸查询。
+      const clauses: string[] = ['json_valid(payload)'];
       const params: string[] = [];
-      if (scope?.agentId) { clauses.push(`json_extract(payload, '$.agent_id') = ?`); params.push(scope.agentId); }
-      if (scope?.userId)  { clauses.push(`json_extract(payload, '$.user_id')  = ?`); params.push(scope.userId); }
-      const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      if (scope?.agentId) { clauses.push(`CASE WHEN json_valid(payload) THEN json_extract(payload, '$.agent_id') END = ?`); params.push(scope.agentId); }
+      if (scope?.userId)  { clauses.push(`CASE WHEN json_valid(payload) THEN json_extract(payload, '$.user_id')  END = ?`); params.push(scope.userId); }
+      const where = ' WHERE ' + clauses.join(' AND ');
       const total = (db.prepare(`SELECT COUNT(*) c FROM vectors${where}`).get(...params) as { c: number }).c;
       const start = (page - 1) * pageSize;
       const dir = sort === 'asc' ? 'ASC' : 'DESC';
       const rows = db.prepare(
         // mem0 用驼峰 createdAt，别写成 created_at，否则 ORDER BY 全是 NULL
-        `SELECT payload FROM vectors${where} ORDER BY json_extract(payload, '$.createdAt') ${dir} LIMIT ? OFFSET ?`,
+        `SELECT payload FROM vectors${where} ORDER BY CASE WHEN json_valid(payload) THEN json_extract(payload, '$.createdAt') END ${dir} LIMIT ? OFFSET ?`,
       ).all(...params, pageSize, start) as { payload: string }[];
       const items: Mem0Memory[] = rows.flatMap(({ payload }) => {
         try {
@@ -477,8 +479,8 @@ export class Mem0Client {
     const Database = (await import('better-sqlite3')).default;
     const arg = scope.agentId ?? scope.userId;
     const where = scope.agentId
-      ? `json_extract(payload, '$.agent_id') = ?`
-      : `json_extract(payload, '$.user_id') = ?`;
+      ? `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.agent_id') END = ?`
+      : `CASE WHEN json_valid(payload) THEN json_extract(payload, '$.user_id') END = ?`;
 
     const db = new Database(dbPath);
     let ids: string[] = [];

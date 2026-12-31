@@ -14,6 +14,10 @@ import { CLIENT_DIST, BUILTIN_PLUGIN_DIR, DATA_DIR } from './paths.js';
 import { loadConfig, saveConfig, schema } from './config.js';
 import type { BotConfig, LLMProvider } from './types.js';
 import { NewBotEngine } from './engine.js';
+import { MediaLibrary } from './media-library.js';
+import { describeImageBuffer } from './vision.js';
+import { STICKER_TAG_GROUPS } from './sticker-tags.js';
+import { classifyStickers } from './sticker-tagger.js';
 import { logger } from './logger.js';
 import { generateFromDescription, parseRawTextIntoDocs, extractTextFromFile } from './kb-ai.js';
 import { compilePersona, compileEmergentPersona } from './persona-compiler.js';
@@ -38,6 +42,12 @@ import {
   desiredRunningOf,
   type SyncKey,
 } from './bots.js';
+
+// 兜底：Express 4 的 async 路由未捕获的 rejection 会按 Node 默认行为直接结束进程
+// （记忆管理页曾因一行损坏的 payload 打挂整个 bot 进程）。这里只记录错误、保持进程存活。
+process.on('unhandledRejection', (err: any) => {
+  logger.error('[process] unhandledRejection（已拦截，进程继续）', err?.stack ?? err?.message ?? String(err));
+});
 
 const app = express();
 app.use(cors());
@@ -295,6 +305,116 @@ app.post('/api/test-dsh', async (req, res) => {
     res.json({ ok: r.ok, status: r.status, body: text.slice(0, 300) });
   } catch (err: any) {
     res.json({ ok: false, message: err.name === 'AbortError' ? '请求超时' : err.message });
+  }
+});
+
+// QQ 凭据一键连通性测试：用请求里的 AppID/AppSecret 独立换取 Token 并探测 /gateway，
+// 不改动正在运行的 engine.qq 实例
+app.post('/api/qq/test', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as any;
+    const appId = String(body.appId ?? config.qq.appId ?? '').trim();
+    const rawSecret = String(body.appSecret ?? '').trim();
+    const storedAppId = String(config.qq.appId ?? '').trim();
+    const storedSecret = String(config.qq.appSecret ?? '').trim();
+    // 前端回显的密钥是脱敏值（含 ●）或未填时，仅在 appId 与已保存配置一致时回退到已保存密钥，
+    // 避免拿旧密钥去测一个新 AppID
+    const appSecret =
+      !rawSecret || rawSecret.includes('●')
+        ? appId === storedAppId
+          ? storedSecret
+          : ''
+        : rawSecret;
+    const sandbox = typeof body.sandbox === 'boolean' ? body.sandbox : !!config.qq.sandbox;
+
+    if (!appId || !appSecret) {
+      return res.json({ ok: false, message: '请先填写完整的 AppID 和 AppSecret' });
+    }
+    if (!/^\d{5,}$/.test(appId)) {
+      return res.json({ ok: false, message: 'AppID 格式不正确（应为纯数字，可在 QQ 开放平台「开发管理」查看）' });
+    }
+
+    const apiBase = sandbox ? 'https://sandbox.api.bot.qq.com' : 'https://api.bot.qq.com';
+
+    // 1. 换取 Access Token（与 qq-client.ts 的 ensureToken 完全一致）
+    const r = await fetch(`${apiBase}/app/getAppAccessToken`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appId, clientSecret: appSecret }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data: any = await r.json().catch(() => ({}));
+
+    if (!data?.access_token) {
+      const code = data?.code;
+      const rawMsg = String(data?.message ?? `HTTP ${r.status}`);
+      const codeStr = String(code ?? '');
+      let hint = '';
+      if (/whitelist|11292|白名单|\bip\b/i.test(rawMsg) || codeStr === '11292') {
+        hint = '服务器公网 IP 未加入 QQ 开放平台的 IP 白名单，请前往开放平台 → 开发管理 → IP 白名单添加本机出口 IP';
+      } else if (
+        /secret|appid|clientsecret|鉴权|认证失败/i.test(rawMsg) ||
+        ['100007', '100005', '401', '403'].includes(codeStr)
+      ) {
+        hint = 'AppID 或 AppSecret 不正确，请核对 QQ 开放平台开发设置中的密钥（重置过密钥需填最新值）';
+      }
+      return res.json({
+        ok: false,
+        code,
+        message: hint ? `${rawMsg}（${hint}）` : `换取 Access Token 失败：${rawMsg}`,
+      });
+    }
+
+    const token = String(data.access_token);
+    const authHeaders = { authorization: `QQBot ${token}`, 'content-type': 'application/json' };
+
+    // 2. 调用 /gateway 验证网关权限与 IP 白名单（换 token 阶段通常不校验白名单，调 REST 才会触发 11292）；
+    //    /users/@me 取机器人昵称，失败不阻塞
+    const [gwRes, meRes] = await Promise.all([
+      fetch(`${apiBase}/gateway`, { headers: authHeaders, signal: AbortSignal.timeout(10_000) }),
+      fetch(`${apiBase}/users/@me`, { headers: authHeaders, signal: AbortSignal.timeout(10_000) }).catch(() => null),
+    ]);
+
+    if (!gwRes.ok) {
+      const errText = await gwRes.text().catch(() => '');
+      let errJson: any = null;
+      try {
+        errJson = JSON.parse(errText);
+      } catch {
+        /* 非 JSON 响应，保留原始文本 */
+      }
+      const gwCode = errJson?.code;
+      const gwMsg = String(errJson?.message ?? (errText || `HTTP ${gwRes.status}`));
+      if (/whitelist|11292|白名单|\bip\b/i.test(gwMsg) || String(gwCode ?? '') === '11292') {
+        return res.json({
+          ok: false,
+          code: gwCode,
+          message: 'Token 换取成功，但调用网关接口被拒：服务器出口 IP 未加入 QQ 开放平台 IP 白名单！',
+        });
+      }
+      return res.json({
+        ok: false,
+        code: gwCode,
+        message: `Token 换取成功，但调用网关接口失败：${gwMsg}`,
+      });
+    }
+
+    const gwData: any = await gwRes.json().catch(() => null);
+    const meData: any = meRes?.ok ? await meRes.json().catch(() => null) : null;
+
+    res.json({
+      ok: true,
+      expiresIn: Number(data.expires_in ?? 7200),
+      gatewayUrl: gwData?.url ?? '',
+      botUsername: meData?.username ?? undefined,
+      sandbox,
+      message: `凭据有效${meData?.username ? `（机器人：${meData.username}）` : ''}，网关可正常连接`,
+    });
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      return res.json({ ok: false, message: '连接 QQ 官方接口超时（10s），请检查本机网络' });
+    }
+    res.json({ ok: false, message: err?.message ?? String(err) });
   }
 });
 
@@ -877,7 +997,11 @@ app.delete('/api/inner/memories/:id', (req, res) => {
 
 // ---------- 记忆管理 ----------
 app.get('/api/mem0/ping', async (_req, res) => {
-  res.json(await engine.mem0.ping());
+  try {
+    res.json(await engine.mem0.ping());
+  } catch (err: any) {
+    res.status(500).json({ ok: false, message: err?.message ?? 'ping 失败' });
+  }
 });
 
 app.post('/api/mem0/search', async (req, res) => {
@@ -895,23 +1019,33 @@ app.post('/api/mem0/search', async (req, res) => {
 });
 
 app.get('/api/mem0', async (req, res) => {
-  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
-  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
-  const scope = userId || agentId ? { userId, agentId } : undefined;
+  try {
+    const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+    const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+    const scope = userId || agentId ? { userId, agentId } : undefined;
 
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
-  const sort = (req.query.sort === 'asc' ? 'asc' : 'desc') as 'desc' | 'asc';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 20));
+    const sort = (req.query.sort === 'asc' ? 'asc' : 'desc') as 'desc' | 'asc';
 
-  const r = await engine.mem0.pageAll(page, pageSize, scope, sort);
-  res.json(r);
+    const r = await engine.mem0.pageAll(page, pageSize, scope, sort);
+    res.json(r);
+  } catch (err: any) {
+    logger.warn('[api] /api/mem0 查询失败', err?.message ?? err);
+    res.status(500).json({ ok: false, error: err?.message ?? '查询失败', items: [], total: 0, page: 1, pageSize: 20 });
+  }
 });
 
 app.delete('/api/mem0', async (req, res) => {
-  const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
-  const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
-  const ok = await engine.mem0.clearScope({ userId, agentId });
-  res.json({ ok });
+  try {
+    const userId = (req.query.userId ?? req.query.user_id) as string | undefined;
+    const agentId = (req.query.agentId ?? req.query.agent_id) as string | undefined;
+    const ok = await engine.mem0.clearScope({ userId, agentId });
+    res.json({ ok });
+  } catch (err: any) {
+    logger.warn('[api] /api/mem0 清空失败', err?.message ?? err);
+    res.status(500).json({ ok: false, error: err?.message ?? '清空失败' });
+  }
 });
 
 // ╔══════════════════════════════════════════════════════╗
@@ -1249,7 +1383,11 @@ app.get('/api/media-library', (_req, res) => {
     .list()
     .sort((a: any, b: any) => b.createdAt - a.createdAt)
     .map((x: any) => ({ ...x }));
-  res.json({ ok: true, data: items });
+  res.json({
+    ok: true,
+    data: items,
+    tagGroups: STICKER_TAG_GROUPS.map((g) => ({ key: g.key, label: g.label, tags: g.tags.map((t) => ({ tag: t.tag, desc: t.desc })) })),
+  });
 });
 
 // 手动新增素材（管理页用）：给 URL 或给 base64 都行，fetch 拿 Buffer 后存本地
@@ -1300,10 +1438,12 @@ app.post('/api/media-library', async (req, res) => {
 });
 
 app.put('/api/media-library/:id', (req, res) => {
+  const kind = req.body.kind === 'sticker' || req.body.kind === 'image' ? req.body.kind : undefined;
   const item = engine.mediaLibrary.update(req.params.id, {
     description: req.body.description,
     note: req.body.note,
     tags: Array.isArray(req.body.tags) ? req.body.tags : undefined,
+    kind,
   });
   if (!item) { res.status(404).json({ ok: false, error: '素材不存在' }); return; }
   res.json({ ok: true, data: item });
@@ -1318,12 +1458,11 @@ app.delete('/api/media-library/:id', (req, res) => {
 // 一键去重：补 hash + library item 去重 + media 文件去重 + 清丢失/脏数据
 // 同时扫描 bots/*/data/media-library.json（子机器人的数据）
 app.post('/api/media-library/dedup', async (_req, res) => {
-  const results: Array<{ bot: string; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; remaining: number }> = [];
+  const results: Array<{ bot: string; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired: number; orphanFilesRemoved: number; remaining: number }> = [];
   const main = await engine.mediaLibrary.dedup();
   results.push({ bot: 'main', ...main, remaining: engine.mediaLibrary.list().length });
   const botsDir = path.join(process.cwd(), 'server', 'bots');
   if (fs.existsSync(botsDir)) {
-    const { MediaLibrary } = await import('./media-library.js');
     for (const botId of fs.readdirSync(botsDir)) {
       const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
       if (!fs.existsSync(subJson)) continue;
@@ -1337,8 +1476,154 @@ app.post('/api/media-library/dedup', async (_req, res) => {
     filesRemoved: a.filesRemoved + r.filesRemoved,
     missingRemoved: a.missingRemoved + r.missingRemoved,
     orphanRemoved: a.orphanRemoved + r.orphanRemoved,
-  }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0 });
+    repaired: a.repaired + r.repaired,
+    orphanFilesRemoved: a.orphanFilesRemoved + r.orphanFilesRemoved,
+  }), { itemsRemoved: 0, filesRemoved: 0, missingRemoved: 0, orphanRemoved: 0, repaired: 0, orphanFilesRemoved: 0 });
   res.json({ ok: true, ...total, perBot: results });
+});
+
+// 清理未标注素材（tags 为空）：没有标签无法按标签选图，直接删除条目 + 本地文件
+// 同时扫描 bots/*/data/media-library.json
+app.post('/api/media-library/purge-untagged', async (_req, res) => {
+  try {
+    const results: Array<{ bot: string; removed: number; remaining: number }> = [];
+    if (engine?.mediaLibrary) {
+      const removed = engine.mediaLibrary.purgeUntagged();
+      results.push({ bot: 'main', removed, remaining: engine.mediaLibrary.list().length });
+    }
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        const sub = new MediaLibrary(subJson);
+        const removed = sub.purgeUntagged();
+        results.push({ bot: botId, removed, remaining: sub.list().length });
+      }
+    }
+    const removed = results.reduce((a, r) => a + r.removed, 0);
+    res.json({ ok: true, removed, perBot: results });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+// 批量重新打标：用当前激活的 LLM 给表情包补固定词表标签 + 简短描述
+// 默认只处理没有 tags 的；force=true 全部重打。同时扫描 bots/*/data/media-library.json
+app.post('/api/media-library/retag', async (req, res) => {
+  try {
+    if (!engine?.config) {
+      res.status(400).json({ ok: false, error: 'engine 未就绪' });
+      return;
+    }
+    const { force = false, providerId, modelId } = (req.body ?? {}) as {
+      force?: boolean;
+      providerId?: string;
+      modelId?: string;
+    };
+    const libs: Array<{ name: string; lib: MediaLibrary }> = [];
+    if (engine.mediaLibrary) libs.push({ name: 'main', lib: engine.mediaLibrary });
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        libs.push({ name: botId, lib: new MediaLibrary(subJson) });
+      }
+    }
+    let updated = 0;
+    let failed = 0;
+    let total = 0;
+    for (const { name, lib } of libs) {
+      const targets = lib.list().filter((x) => x.kind === 'sticker' && (force || !x.tags?.length));
+      if (!targets.length) continue;
+      total += targets.length;
+      const results = await classifyStickers(engine.config, targets, { providerId, modelId });
+      let libUpdated = 0;
+      let libFailed = 0;
+      for (const it of targets) {
+        const r = results.get(it.id);
+        if (!r) { libFailed++; continue; }
+        const u = lib.update(it.id, { tags: r.tags, description: r.desc || it.description });
+        if (u) libUpdated++;
+        else libFailed++;
+      }
+      updated += libUpdated;
+      failed += libFailed;
+      logger.info(`[media] retag ${name}: total=${targets.length}, updated=${libUpdated}, failed=${libFailed}`);
+    }
+    res.json({ ok: true, updated, failed, total });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+// 重新分类：对库里 kind=sticker 的素材重跑识图，按 subtype 修正 kind（非表情包降级为 image）
+// 同时扫描 bots/*/data/media-library.json；可选 providerId/modelId 覆盖视觉模型
+app.post('/api/media-library/reclassify', async (req, res) => {
+  try {
+    if (!engine?.config) {
+      res.status(400).json({ ok: false, error: 'engine 未就绪' });
+      return;
+    }
+    const { providerId, modelId } = (req.body ?? {}) as {
+      providerId?: string;
+      modelId?: string;
+    };
+    const libs: Array<{ name: string; lib: MediaLibrary }> = [];
+    if (engine.mediaLibrary) libs.push({ name: 'main', lib: engine.mediaLibrary });
+    const botsDir = path.join(process.cwd(), 'server', 'bots');
+    if (fs.existsSync(botsDir)) {
+      for (const botId of fs.readdirSync(botsDir)) {
+        const subJson = path.join(botsDir, botId, 'data', 'media-library.json');
+        if (!fs.existsSync(subJson)) continue;
+        libs.push({ name: botId, lib: new MediaLibrary(subJson) });
+      }
+    }
+    let total = 0;
+    let changed = 0;
+    let updated = 0;
+    let failed = 0;
+    for (const { name, lib } of libs) {
+      const targets = lib.list().filter((x) => x.kind === 'sticker');
+      total += targets.length;
+      let libChanged = 0;
+      let libUpdated = 0;
+      let libFailed = 0;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const it = targets[cursor++];
+          try {
+            const local = lib.localBuffer(it);
+            if (!local) { libFailed++; continue; }
+            const ext = (local.fileName.split('.').pop() ?? '').toLowerCase();
+            const mime = ext === 'gif' ? 'image/gif' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+            const r = await describeImageBuffer(engine.config, local.data, mime, { providerId, modelId });
+            if (!r) { libFailed++; continue; }
+            if (r.kind === 'image') {
+              lib.update(it.id, { kind: 'image', description: r.desc, tags: [] });
+              libChanged++;
+            } else {
+              lib.update(it.id, { description: r.desc, tags: r.tags });
+              libUpdated++;
+            }
+          } catch (e: any) {
+            logger.warn(`[media] reclassify ${name} ${it.id} 失败`, e?.message ?? e);
+            libFailed++;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, Math.max(1, targets.length)) }, () => worker()));
+      changed += libChanged;
+      updated += libUpdated;
+      failed += libFailed;
+      logger.info(`[media] reclassify ${name}: total=${targets.length}, changed=${libChanged}, updated=${libUpdated}, failed=${libFailed}`);
+    }
+    res.json({ ok: true, total, changed, updated, failed });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // 直接发表情包到指定群（debug 用）

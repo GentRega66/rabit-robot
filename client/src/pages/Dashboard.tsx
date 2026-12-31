@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   App,
@@ -12,14 +12,18 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
+  CheckCircleFilled,
   DashboardOutlined,
+  ExclamationCircleFilled,
   FileTextOutlined,
   ReloadOutlined,
+  RocketOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import { api, type LogEntry, type BotConfig } from '../api';
 import { Icon, type IconName } from '../components/NavIcon';
 import PageHeader from '../components/PageHeader';
+import { evaluateConfigHealth } from '../utils/configHealth';
 import { SAKURA_ACCENT } from '../theme';
 
 const { Title, Text } = Typography;
@@ -32,6 +36,9 @@ export default function Dashboard({ ws }: Props) {
   const [config, setConfig] = useState<BotConfig | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [stats, setStats] = useState({ atMessages: 0, replies: 0 });
+
+  // 配置体检：核心必配 3 步 + 配置冲突/优化建议
+  const health = useMemo(() => (config ? evaluateConfigHealth(config) : null), [config]);
 
   useEffect(() => {
     api<BotConfig>('/api/config').then(setConfig).catch(() => {});
@@ -84,6 +91,102 @@ export default function Dashboard({ ws }: Props) {
         description="一眼看完运行状态"
         icon={<DashboardOutlined />}
       />
+
+      {/* 新手配置引导 / 配置体检 */}
+      {health && (!health.coreReady || health.issues.length > 0) && (
+        <Card
+          title={
+            <Space size={8} wrap>
+              <RocketOutlined />
+              <span>{health.coreReady ? '配置体检' : '新手配置引导'}</span>
+              {health.coreReady ? (
+                <Tag color="success" style={{ marginInlineEnd: 0 }}>核心配置已完成</Tag>
+              ) : (
+                <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                  核心必配 {health.coreDoneCount}/{health.coreTotalCount}
+                </Tag>
+              )}
+            </Space>
+          }
+          extra={
+            <Button
+              type={health.coreReady ? 'default' : 'primary'}
+              size="small"
+              icon={<RocketOutlined />}
+              onClick={() => navigate(health.coreReady ? '/config' : '/config?wizard=1')}
+            >
+              {health.coreReady ? '打开配置页' : '打开配置向导'}
+            </Button>
+          }
+        >
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {!health.coreReady && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                {health.coreSteps.map((s, idx) => (
+                  <div
+                    key={s.key}
+                    style={{
+                      flex: '1 1 240px',
+                      minWidth: 0,
+                      border: '1px solid #E7E9F2',
+                      borderRadius: 10,
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <Space size={6} align="start">
+                      {s.ok ? (
+                        <CheckCircleFilled style={{ color: '#52c41a', marginTop: 2 }} />
+                      ) : (
+                        <ExclamationCircleFilled style={{ color: '#faad14', marginTop: 2 }} />
+                      )}
+                      <Text strong>
+                        {idx + 1}. {s.title}
+                      </Text>
+                    </Space>
+                    <Text type="secondary" style={{ fontSize: 12, minHeight: 36 }}>
+                      {s.summary}
+                    </Text>
+                    {!s.ok && (
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ paddingInline: 0, alignSelf: 'flex-start' }}
+                        onClick={() => navigate(`/config?wizard=1&step=${s.wizardStep}`)}
+                      >
+                        {s.actionLabel} →
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {health.issues.map((i) => (
+              <div key={i.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Tag
+                  color={i.level === 'error' ? 'error' : i.level === 'warning' ? 'warning' : 'default'}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {i.level === 'error' ? '冲突' : i.level === 'warning' ? '注意' : '建议'}
+                </Tag>
+                <Text strong>{i.title}</Text>
+                <Text type="secondary">{i.description}</Text>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ paddingInline: 0 }}
+                  onClick={() => navigate(`/config?tab=${i.tab}`)}
+                >
+                  {i.actionLabel} →
+                </Button>
+              </div>
+            ))}
+          </Space>
+        </Card>
+      )}
 
       {/* 主页立绘 */}
       <Card styles={{ body: { padding: 0 } }}>

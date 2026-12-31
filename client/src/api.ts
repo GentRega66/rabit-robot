@@ -635,8 +635,33 @@ export interface MediaItem {
   source?: 'vision-auto' | 'manual' | 'image-gen';
 }
 
+export interface StickerTagDef {
+  tag: string;
+  desc: string;
+}
+
+export interface StickerTagGroup {
+  key: 'daily' | 'emotion';
+  label: string;
+  tags: StickerTagDef[];
+}
+
+export interface MediaLibraryResponse {
+  ok: boolean;
+  data: MediaItem[];
+  tagGroups?: StickerTagGroup[];
+}
+
 export function fetchMediaLibrary() {
-  return api<{ ok: boolean; data: MediaItem[] }>('/api/media-library');
+  return api<MediaLibraryResponse>('/api/media-library');
+}
+
+/** 智能标注：用 LLM 给未标注素材自动打标签并重写简短描述，force=true 重标全部 */
+export function retagMediaLibrary(force = false) {
+  return api<{ ok: boolean; updated: number; failed: number; total: number }>('/api/media-library/retag', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
+  });
 }
 
 export function createMediaItem(body: { url?: string; base64?: string; description: string; note?: string; tags?: string[] }) {
@@ -646,11 +671,19 @@ export function createMediaItem(body: { url?: string; base64?: string; descripti
   });
 }
 
-export function updateMediaItem(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags'>>) {
+export function updateMediaItem(id: string, patch: Partial<Pick<MediaItem, 'description' | 'note' | 'tags' | 'kind'>>) {
   return api<{ ok: boolean; data: MediaItem }>(`/api/media-library/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+}
+
+/** 重新识别：逐张重调视觉模型识别现有表情包，把普通图片改判为图片 */
+export function reclassifyMediaLibrary(providerId?: string, modelId?: string) {
+  return api<{ ok: boolean; total: number; changed: number; updated: number; failed: number }>(
+    '/api/media-library/reclassify',
+    { method: 'POST', body: JSON.stringify({ providerId, modelId }) },
+  );
 }
 
 export function deleteMediaItem(id: string) {
@@ -659,8 +692,32 @@ export function deleteMediaItem(id: string) {
   });
 }
 
+export function purgeUntaggedMedia() {
+  return api<{ ok: boolean; removed: number; perBot?: Array<{ bot: string; removed: number; remaining: number }> }>(
+    '/api/media-library/purge-untagged',
+    { method: 'POST' },
+  );
+}
+
 export function dedupMediaLibrary() {
-  return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number }>('/api/media-library/dedup', {
+  return api<{ ok: boolean; itemsRemoved: number; filesRemoved: number; missingRemoved: number; orphanRemoved: number; repaired?: number; orphanFilesRemoved?: number }>('/api/media-library/dedup', {
     method: 'POST',
+  });
+}
+
+export interface QQTestResponse {
+  ok: boolean;
+  expiresIn?: number;
+  gatewayUrl?: string;
+  botUsername?: string;
+  sandbox?: boolean;
+  code?: number | string;
+  message: string;
+}
+
+export function testQQCredentials(input: { appId: string; appSecret: string; sandbox?: boolean }) {
+  return api<QQTestResponse>('/api/qq/test', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
