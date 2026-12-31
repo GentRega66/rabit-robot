@@ -151,6 +151,36 @@ function buildVisionPrompt(originalPrompt: string): string {
   ].join('\n');
 }
 
+/** 调视觉模型识别一张图（内部共用）：传入 dataUrl，返回结构化结果；失败返回 null */
+async function classifyImageDataUrl(cfg: BotConfig, dataUrl: string): Promise<VisionResult | null> {
+  const vision = cfg.vision;
+  if (!vision?.enabled) return null;
+  const { provider, modelId } = resolveVisionTarget(cfg);
+  if (!provider?.apiKey || !modelId) {
+    logger.warn('[vision] 没有可用的视觉 provider/model，跳过识图');
+    return null;
+  }
+  try {
+    const raw = await visionChat(provider, {
+      model: modelId,
+      prompt: buildVisionPrompt(vision.prompt),
+      dataUrls: [dataUrl],
+      // JSON 输出不需要太长
+      max_tokens: 200,
+    });
+    const result = parseVisionOutput(raw);
+    if (!result.desc) {
+      logger.warn('[vision] 模型返回空描述，已跳过');
+      return null;
+    }
+    logger.info(`[vision] ${provider.id}:${modelId} 识图完成 [${result.kind}${result.subtype ? '/' + result.subtype : ''}] → ${result.desc.slice(0, 60)}`);
+    return result;
+  } catch (e: any) {
+    logger.warn('[vision] 识图失败（不影响回复）', e?.message ?? e);
+    return null;
+  }
+}
+
 /**
  * 逐张识图，返回带 kind 的结构化结果（失败/超限的会被跳过，永远不抛错）。
  */
@@ -177,20 +207,9 @@ export async function describeImages(cfg: BotConfig, images?: ChatImage[]): Prom
     }
     try {
       const dataUrl = await imageToDataUrl(img.url);
-      const raw = await visionChat(provider, {
-        model: modelId,
-        prompt: buildVisionPrompt(vision.prompt),
-        dataUrls: [dataUrl],
-        // JSON 输出不需要太长
-        max_tokens: 200,
-      });
-      const result = parseVisionOutput(raw);
-      if (!result.desc) {
-        logger.warn('[vision] 模型返回空描述，已跳过');
-        continue;
-      }
+      const result = await classifyImageDataUrl(cfg, dataUrl);
+      if (!result) continue;
       remember(img.url, result);
-      logger.info(`[vision] ${provider.id}:${modelId} 识图完成 [${result.kind}${result.subtype ? '/' + result.subtype : ''}] → ${result.desc.slice(0, 60)}`);
       out.push(result);
     } catch (e: any) {
       logger.warn('[vision] 识图失败（不影响回复）', e?.message ?? e);
@@ -198,6 +217,25 @@ export async function describeImages(cfg: BotConfig, images?: ChatImage[]): Prom
   }
 
   return out;
+}
+
+/**
+ * 对已下载的图片 Buffer 识图（同一 URL 走缓存）。
+ * 供调用方先做本地 dHash 预检：命中素材库就不调这个方法，未命中才交给模型判断类型/描述。
+ */
+export async function describeImageFromBuffer(
+  cfg: BotConfig,
+  url: string,
+  buf: Buffer,
+  mime = 'image/jpeg',
+): Promise<VisionResult | null> {
+  const hit = cache.get(url);
+  if (hit) return hit;
+  const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+  const result = await classifyImageDataUrl(cfg, dataUrl);
+  if (!result) return null;
+  remember(url, result);
+  return result;
 }
 
 /** 对本地 Buffer 跑一次识图（不走 URL 缓存）；重识别接口用 */

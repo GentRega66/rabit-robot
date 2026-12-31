@@ -176,7 +176,7 @@ const emptyConfig: BotConfig = {
     stickers: true,
     autoCollect: true,
     stickerProbability: 0.3,
-    librarySize: 200,
+    librarySize: 1000,
     maxPerReply: 2,
     image: { enabled: false, providerId: '', modelId: '', maxPerDay: 6, safeKeywords: 'sfw, safe, wholesome, no nsfw', llmJudge: true },
   },
@@ -2725,11 +2725,11 @@ function MediaTab({
               onChange={(e) => setMedia('maxPerReply', Number(e.target.value))}
             />
           </Field>
-          <Field label="素材库容量" hint="10-2000，超出淘汰最久未用的">
+          <Field label="素材库容量" hint="最低 100、默认 1000、设 0 表示无上限。满了自动汰换最久未用的旧素材">
             <Input
               type="number"
-              min={10}
-              max={2000}
+              min={0}
+              max={99999}
               value={m.librarySize}
               onChange={(e) => setMedia('librarySize', Number(e.target.value))}
             />

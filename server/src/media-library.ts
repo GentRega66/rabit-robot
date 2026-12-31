@@ -162,6 +162,20 @@ export class MediaLibrary {
     return MEDIA_DIR_OF(this.filePath);
   }
 
+  /**
+   * 本地哈希预检：算传入图片 Buffer 的 dHash 并查素材库，命中已有素材则直接返回（不写盘、不调模型）。
+   * 用于「拿到新图 → 先本地比哈希 → 未命中再交给视觉模型判断要不要入库」，
+   * 避免重复表情包白白浪费一次视觉模型调用。
+   */
+  async findDuplicateByBuffer(buf: Buffer): Promise<MediaItem | null> {
+    const { hash } = await dHashBuffer(buf);
+    if (!hash) return null;
+    this.load(); // 读磁盘最新：另一个进程可能刚入库
+    const exact = this.items.find((x) => x.imageHash === hash);
+    if (exact) return exact;
+    return this.items.find((x) => x.imageHash && isSimilar(x.imageHash, hash, 10)) ?? null;
+  }
+
   /** 收录一张群里的图片。直接存本地备份 + 算 dHash 去重。
    *  只收 Buffer，不碰 URL —— 因为拿到图的那一刻就是本地 Buffer（QQ adapter 下载过来的） */
   async add(entry: {
@@ -241,17 +255,19 @@ export class MediaLibrary {
         item.localFile = savedName;
       }
       this.items.push(item);
-      // 超容量淘汰最久没用的：从内存/磁盘/文件都真正移除（登记 deletedIds 防止 persist 合并又加回来，
-      // 否则内存 200 条、磁盘 200+ 条，列表时多时少看起来就像"丢表情包"）
-      if (this.items.length > cfg.librarySize) {
+      // ★ 汰换机制：容量满了以后自动淘汰「最久未用」的旧素材，给新图腾位置
+      // 之前没有汰换，满了以后新图永远进不来（dHash 去重把新图全部挡在门外）
+      // librarySize=0 表示无上限，不淘汰
+      const cap = cfg.librarySize;
+      if (cap > 0 && this.items.length > cap) {
         this.items.sort((a, b) => (b.lastUsedAt ?? b.createdAt) - (a.lastUsedAt ?? a.createdAt));
-        const evicted = this.items.slice(cfg.librarySize);
-        this.items = this.items.slice(0, cfg.librarySize);
+        const evicted = this.items.slice(cap);
+        this.items = this.items.slice(0, cap);
         for (const ev of evicted) {
           this.deletedIds.add(ev.id);
           this.unlinkIfUnused(ev);
         }
-        logger.info(`[media] 超出容量 ${cfg.librarySize}，淘汰最久未用的 ${evicted.length} 张`);
+        logger.info(`[media] 超出容量 ${cap}，汰换最久未用的 ${evicted.length} 张（新图 ${item.id} 已入库）`);
       }
       this.persist();
       return item;

@@ -286,7 +286,7 @@ export interface MediaConfig {
   autoCollect: boolean;
   /** 发送表情包/图片的概率 0-1，默认 0.3（仅对 sticker 候选生效，AI 生图不受此限制） */
   stickerProbability: number;
-  /** 表情包库容量上限 */
+  /** 素材库容量上限：最低 100、默认 1000、设 0 表示无上限。满了以后自动淘汰最久未用的旧素材（汰换机制） */
   librarySize: number;
   /** 单条回复最多发几张图 */
   maxPerReply: number;

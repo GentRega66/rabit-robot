@@ -308,6 +308,14 @@ export class QQAdapter {
               logger.warn('[QQ] msg_seq 冲突（该消息已回复过），跳过重发以避免重复');
               return true;
             }
+            // 40034024 = msg_id 无效或越权（消息过期、跨会话等）。
+            // 兜底：去掉 msg_id 重试一次，作为主动消息发送（有权限的群仍能送达）
+            if (replyMessageId && String(e?.message ?? '').includes('40034024')) {
+              logger.warn('[QQ] msg_id 无效/过期（40034024），尝试去掉 msg_id 主动发送');
+              await this.client.sendGroupMessage(target, content, undefined, msgSeq);
+              logger.info(`[QQ] ✅ 发送成功（群·无msg_id 兜底）target=${target.slice(0, 8)}…`);
+              return true;
+            }
             throw e;
           }
         }
